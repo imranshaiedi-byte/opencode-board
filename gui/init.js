@@ -217,10 +217,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const picked = await Menu.OpenAsync({
       anchorKey: "board.members", side: "bottom", align: "end", label: "Agents in this session", minWidth: 260, items,
     });
-    if (!picked || picked === curId) return;
-    const pickedSession = sessionInfo(picked);
-    if ((pickedSession && pickedSession.parentId) || isChildOfRoot(picked, state.rootSessionId)) openSubagentPanel(picked);
-    else openSessionTab(picked);
+    if (picked && picked !== curId) openSessionTab(picked);
   }
   function isLive() { return !!(Server && typeof Server.IsLive === "function" && Server.IsLive()); }
   function rpcOpts() {
@@ -489,14 +486,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }, [ui.icon("copy", { size: 11, color: "icon-weak" })]) : null;
     const canJump = !!(sender.copyableId && sender.copyableId !== currentSessionId() &&
       (sessionInfo(sender.copyableId) || findOpenTab(sender.copyableId)));
-    const isSubagentSender = !inDm && !!sender.copyableId && isChildOfRoot(sender.copyableId, state.rootSessionId);
     const senderText = ui.text(sender.name, { size: 11, weight: "semibold", color: sender.isHuman ? "accent" : "text-strong", truncate: true });
     const senderNode = canJump
-      ? ui.box({
-          cursor: "pointer",
-          help: isSubagentSender ? "Open subagent in side panel" : "Open session",
-          onPress: view.Handler(() => (isSubagentSender ? openSubagentPanel(sender.copyableId) : openSessionTab(sender.copyableId))),
-        }, [senderText])
+      ? ui.box({ cursor: "pointer", help: "Open session", onPress: view.Handler(() => openSessionTab(sender.copyableId)) }, [senderText])
       : senderText;
     const colKids = [];
     if (!prevGrouped) {
@@ -669,310 +661,6 @@ module.exports = plugin.defineWindow((ctx) => {
     ]));
     return ui.col({ w: "full", h: "full", fill: "bg-base", gap: 0 }, sections);
   }
-  const AGENT_PREFIX = "agent:";
-  const agentTabs = new Map();
-  const AGENT_EVENTS = new Set([
-    "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
-    "session.tool.called", "session.tool.success", "session.tool.failed", "session.text.ended", "session.step.ended", "session.idle",
-  ]);
-  function agentSubId(instance) {
-    return typeof instance === "string" && instance.startsWith(AGENT_PREFIX) ? instance.slice(AGENT_PREFIX.length) : "";
-  }
-  function agentTabState(subId) {
-    let tab = agentTabs.get(subId);
-    if (!tab) {
-      tab = { items: [], loaded: false, loading: false, error: "", attempt: 0, scroll: null, expanded: {}, timer: null };
-      agentTabs.set(subId, tab);
-    }
-    return tab;
-  }
-  function cancelAgentTimer(tab) {
-    if (tab && tab.timer && typeof tab.timer.cancel === "function") { try { tab.timer.cancel(); } catch (_) {} }
-    if (tab) tab.timer = null;
-  }
-  function disposeAgentTab(subId) {
-    const tab = agentTabs.get(subId);
-    if (!tab) return;
-    cancelAgentTimer(tab);
-    tab.attempt++;
-    agentTabs.delete(subId);
-  }
-  function agentTitle(subId) {
-    const t = sessionTitleOf(subId);
-    if (t) return t;
-    for (const e of state.boardEntries) if (e && e.from === subId && e.label) return String(e.label).trim();
-    return shortId(subId);
-  }
-  function shortPath(raw, baseDir) {
-    const norm = String(raw || "").trim().replace(/\\/g, "/");
-    if (!norm) return "";
-    if (baseDir) {
-      const base = String(baseDir).replace(/\\/g, "/").replace(/\/+$/, "");
-      if (base && norm.toLowerCase().startsWith(base.toLowerCase() + "/")) return norm.slice(base.length + 1);
-    }
-    return norm;
-  }
-  function toolIcon(name) {
-    const n = String(name || "").toLowerCase();
-    if (n === "shell" || n === "bash" || n === "execute" || n === "ctx_execute") return "terminal";
-    if (n === "read" || n === "edit" || n === "write") return "file-document";
-    return "code";
-  }
-  function toolSummary(name, input, baseDir) {
-    const n = String(name || "tool");
-    if (!input || typeof input !== "object") return n;
-    const fileLike = input.path || input.file_path;
-    const hint = fileLike ? shortPath(fileLike, baseDir)
-      : input.command || input.pattern || input.query || input.description ||
-        (typeof input.code === "string" ? input.code.split(/\r?\n/)[0] : "");
-    return hint ? n + " \u00b7 " + truncate(String(hint).trim(), 44) : n;
-  }
-  function toolOutputText(st) {
-    if (!st) return "";
-    if (st.error) return String(typeof st.error === "string" ? st.error : st.error.message || JSON.stringify(st.error));
-    const c = st.content;
-    if (typeof c === "string") return c;
-    if (Array.isArray(c)) return c.map((p) => (p && typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n");
-    return "";
-  }
-  function groupTranscript(messages, baseDir) {
-    const rows = [];
-    let pending = null;
-    const flushPending = () => {
-      if (!pending) return;
-      const tools = pending.steps.filter((x) => x.kind === "tool");
-      const names = [];
-      for (const t of tools) if (names.indexOf(t.name) === -1) names.push(t.name);
-      const anyRunning = tools.some((t) => t.status === "running" || t.status === "streaming");
-      const anyError = tools.some((t) => t.status === "error" || t.status === "failed");
-      const label = tools.length
-        ? (tools.length === 1 ? "1 step" : tools.length + " steps") + " \u00b7 " + names.slice(0, 4).join(", ") + (names.length > 4 ? "\u2026" : "")
-        : "Thinking";
-      rows.push({
-        key: pending.key, kind: "steps", ts: pending.ts, label,
-        badge: anyRunning ? "running" : anyError ? "error" : undefined,
-        steps: pending.steps,
-      });
-      pending = null;
-    };
-    const pushStep = (key, ts, step) => {
-      if (!pending) pending = { key: key + ":steps", ts, steps: [] };
-      pending.steps.push(step);
-    };
-    if (!Array.isArray(messages)) return rows;
-    for (let i = 0; i < messages.length; i++) {
-      const m = messages[i];
-      if (!m || !m.type) continue;
-      const ts = m.time && m.time.created ? new Date(m.time.created).toISOString() : "";
-      const mid = String(m.id || i);
-      if (m.type === "user" && typeof m.text === "string" && m.text.trim()) {
-        flushPending();
-        rows.push({ key: mid + ":user", kind: "user", ts, text: m.text.trim() });
-      } else if (m.type === "assistant") {
-        const parts = Array.isArray(m.content) ? m.content : [];
-        for (let j = 0; j < parts.length; j++) {
-          const p = parts[j];
-          if (!p || !p.type) continue;
-          if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) {
-            pushStep(mid, ts, { key: mid + ":r" + j, kind: "reasoning", text: p.text.trim() });
-          } else if (p.type === "tool") {
-            const st = p.state || {};
-            const inputStr = st.input != null ? (typeof st.input === "string" ? st.input : JSON.stringify(st.input, null, 2)) : "";
-            pushStep(mid, ts, {
-              key: mid + ":t" + (p.id || j), kind: "tool", name: p.name || "tool",
-              title: toolSummary(p.name, st.input, baseDir), status: st.status || "",
-              input: truncate(inputStr, 1400), output: truncate(toolOutputText(st), 1800),
-            });
-          } else if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
-            flushPending();
-            rows.push({ key: mid + ":a" + j, kind: "text", ts, text: p.text.trim() });
-          }
-        }
-        if (m.error) {
-          flushPending();
-          const msg = typeof m.error === "string" ? m.error : (m.error.message || JSON.stringify(m.error));
-          rows.push({ key: mid + ":err", kind: "error", ts, text: String(msg) });
-        }
-      } else if (m.type === "idle" && m.outcome === "failed" && m.error) {
-        flushPending();
-        const msg = typeof m.error === "string" ? m.error : (m.error.message || JSON.stringify(m.error));
-        rows.push({ key: mid + ":idle", kind: "error", ts, text: String(msg) });
-      }
-    }
-    flushPending();
-    return rows;
-  }
-  async function fetchAgentTab(subId, silent) {
-    if (!subId || !isLive() || !Server || typeof Server.RequestAsync !== "function") return;
-    const tab = agentTabState(subId);
-    const my = ++tab.attempt;
-    if (!silent) { tab.loading = true; tab.error = ""; changed.Fire(); }
-    try {
-      const enc = typeof Server.EncodeUri === "function" ? Server.EncodeUri(subId) : encodeURIComponent(subId);
-      const s = sessionInfo(subId);
-      const baseDir = (s && s.directory) ? String(s.directory) : (state.lastDirectory || "");
-      const opts = baseDir ? { directory: baseDir } : rpcOpts();
-      const res = await Server.RequestAsync("GET", "/api/session/" + enc + "/message?order=asc&limit=100", undefined, opts);
-      if (my !== tab.attempt || !agentTabs.has(subId)) return;
-      if (!res || !res.ok) throw new Error(rpcError(res));
-      const payload = res.json && typeof res.json === "object" ? res.json : {};
-      const list = Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
-      const next = groupTranscript(list, baseDir);
-      const prevLen = tab.items.length;
-      tab.items = next;
-      tab.loaded = true;
-      tab.error = "";
-      if (!silent || next.length > prevLen) tab.scroll = next.length ? next.length - 1 : null;
-    } catch (e) {
-      if (my === tab.attempt && agentTabs.has(subId) && !silent) tab.error = errText(e);
-    } finally {
-      if (my === tab.attempt && agentTabs.has(subId)) { tab.loading = false; changed.Fire(); }
-    }
-  }
-  function scheduleAgentRefresh(subId) {
-    const tab = agentTabs.get(subId);
-    if (!tab || !isLive() || tab.timer) return;
-    if (typeof task !== "undefined" && typeof task.delay === "function") {
-      tab.timer = task.delay(0.35, () => { tab.timer = null; if (agentTabs.has(subId)) runAsync(() => fetchAgentTab(subId, true)); });
-    } else runAsync(() => fetchAgentTab(subId, true));
-  }
-  function openSubagentPanel(subId) {
-    if (!subId) return;
-    if (Layout && typeof Layout.OpenPanel === "function") {
-      const tab = agentTabState(subId);
-      const silent = tab.loaded;
-      if (!silent) tab.loading = true;
-      Layout.OpenPanel("agent", { instance: AGENT_PREFIX + subId });
-      runAsync(() => fetchAgentTab(subId, silent));
-      return;
-    }
-    openSessionTab(subId);
-  }
-  function renderAgentRow(view, tab, items, index) {
-    const item = items[index];
-    if (!item) return ui.row({}, []);
-    const time = fmtTime(item.ts, System);
-    const toggle = (key, fallbackOpen) => {
-      const cur = key in tab.expanded ? !!tab.expanded[key] : !!fallbackOpen;
-      return {
-        open: cur,
-        onToggle: view.Handler((ev) => {
-          tab.expanded[key] = ev && typeof ev.open === "boolean" ? ev.open : !cur;
-          changed.Fire();
-        }),
-      };
-    };
-    if (item.kind === "user") {
-      const t = toggle(item.key, items.length <= 1);
-      return ui.box({ w: "full", px: 12, pt: 6, pb: 4 }, [
-        ui.frame({ direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8, px: 10, py: 5 }, [
-          ui.collapsible({
-            key: "a." + item.key, title: index === 0 ? "Task brief" : "Follow-up", icon: "comment",
-            badge: time || undefined, ghost: true, size: "small", open: t.open, onToggle: t.onToggle,
-          }, [ui.box({ pt: 4 }, [ui.markdown({ source: item.text, size: "small", selectable: true })])]),
-        ]),
-      ]);
-    }
-    if (item.kind === "steps") {
-      const t = toggle(item.key, false);
-      const stepNodes = item.steps.map((st) => {
-        if (st.kind === "reasoning") {
-          const rt = toggle(st.key, false);
-          return ui.collapsible({
-            key: "a." + st.key, title: "Thinking", icon: "brain", ghost: true, size: "small", open: rt.open, onToggle: rt.onToggle,
-          }, [ui.box({ pl: 12, py: 2 }, [ui.markdown({ source: st.text, size: "small", selectable: true })])]);
-        }
-        const tt = toggle(st.key, false);
-        const badge = st.status === "running" || st.status === "streaming" ? "running"
-          : st.status === "error" || st.status === "failed" ? "error" : undefined;
-        const details = [];
-        if (st.input) details.push(ui.code({ content: st.input, language: "json", wrap: true, maxLines: 10 }));
-        if (st.output) details.push(ui.code({ content: st.output, wrap: true, maxLines: 12 }));
-        if (!details.length) details.push(ui.text("No details.", { size: 11, color: "text-faint" }));
-        return ui.collapsible({
-          key: "a." + st.key, title: st.title, icon: toolIcon(st.name), badge, ghost: true, size: "small", open: tt.open, onToggle: tt.onToggle,
-        }, [ui.col({ gap: 6, pl: 12, py: 4 }, details)]);
-      });
-      return ui.box({ w: "full", px: 12, py: 2 }, [
-        ui.collapsible({
-          key: "a." + item.key, title: item.label, badge: item.badge, ghost: true, size: "small", open: t.open, onToggle: t.onToggle,
-        }, [ui.col({ pl: 10, pt: 2, pb: 4, gap: 2 }, stepNodes)]),
-      ]);
-    }
-    if (item.kind === "error") {
-      return ui.box({ w: "full", px: 12, py: 4 }, [
-        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 8, px: 10, py: 6, gap: 6, align: "center" }, [
-          ui.icon("circle-exclamation", { size: 13, color: "status-danger-strong" }),
-          ui.text(item.text, { size: 12, color: "status-danger-strong", wrap: true, grow: 1 }),
-        ]),
-      ]);
-    }
-    return ui.col({ w: "full", px: 14, py: 6, gap: 3 }, [
-      time ? ui.row({ w: "full", justify: "end" }, [timeText(time, false)]) : null,
-      ui.markdown({ source: item.text, size: "small", selectable: true }),
-    ]);
-  }
-  function renderAgentPanel(view, subId, live, cv, widthBucket) {
-    const tab = agentTabState(subId), s = sessionInfo(subId), busy = !!(s && s.busy);
-    if (!tab.loaded && !tab.loading && live) { tab.loading = true; runAsync(() => fetchAgentTab(subId, false)); }
-    const headerRow = [
-      ui.badge({ text: busy ? "Running" : "Idle", variant: busy ? "accent" : "subtle" }),
-      ui.text(agentTitle(subId), { size: 13, weight: "semibold", color: "text-strong", truncate: true, grow: 1, shrink: true }),
-      tab.loading
-        ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
-        : ui.iconButton({
-            icon: "refresh", variant: "ghost-muted", size: "small", label: "Refresh subagent",
-            help: "Refresh", disabled: !live, onPress: view.Handler(() => runAsync(() => fetchAgentTab(subId, false))),
-          }),
-      ui.iconButton({
-        icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: "Open in full tab",
-        help: "Open in full tab", onPress: view.Handler(() => openSessionTab(subId)),
-      }),
-    ];
-    const sections = [
-      ui.col({ w: "full" }, [
-        ui.row({ w: "full", px: 12, py: 8, gap: 6, align: "center" }, headerRow),
-        ui.divider({ color: "border-weak" }),
-      ]),
-    ];
-    if (tab.error) {
-      sections.push(ui.col({ w: "full", px: 12, pt: 8 }, [
-        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 8, px: 10, py: 6, gap: 8, align: "center" }, [
-          ui.icon("circle-exclamation", { size: 14, color: "status-danger-strong" }),
-          ui.text(tab.error, { size: 12, color: "status-danger-strong", wrap: true, grow: 1 }),
-          ui.iconButton({
-            icon: "circle-x", variant: "ghost", size: "small", color: "status-danger-strong", label: "Dismiss error",
-            onPress: view.Handler(() => { tab.error = ""; changed.Fire(); }),
-          }),
-        ]),
-      ]));
-    }
-    const items = tab.items;
-    let body;
-    if (tab.loading && items.length === 0) {
-      body = ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 10 }, [
-        ui.loader({ size: 18 }),
-        ui.text("Loading subagent\u2026", { size: 12, color: "text-weak" }),
-      ]);
-    } else if (items.length === 0) {
-      body = ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-        emptyTile("eye"),
-        ui.text(busy ? "Subagent working\u2026" : "No messages yet", { size: 13, weight: "semibold", color: "text-strong" }),
-        ui.text("Steps and replies appear here live while your main session stays open on the left.", {
-          size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 250,
-        }),
-      ]);
-    } else {
-      const scrollIdx = tab.scroll == null ? undefined : Math.max(0, Math.min(tab.scroll, items.length - 1));
-      body = ui.virtualList({
-        w: "full", grow: 1, count: items.length, estimatedRowHeight: 48, version: cv + ":" + widthBucket,
-        rowKey: (i) => String(items[i] ? items[i].key : i),
-        renderRow: (i) => renderAgentRow(view, tab, items, i), gap: 2, scrollToIndex: scrollIdx,
-      });
-    }
-    sections.push(ui.col({ grow: 1, w: "full", py: 4 }, [body]));
-    return ui.col({ w: "full", h: "full", fill: "bg-base", gap: 0 }, sections);
-  }
   if (Sessions && typeof Sessions.Routed === "function") {
     const routed = Sessions.Routed();
     state.lastSessionId = routed && routed.id ? String(routed.id) : "";
@@ -981,30 +669,21 @@ module.exports = plugin.defineWindow((ctx) => {
   if (Server && typeof Server.OnEvent === "function") {
     const sub = Server.OnEvent("rpc.board.", { allServers: true });
     if (sub && typeof sub.Connect === "function") sub.Connect(handleEvent);
-    const sesSub = Server.OnEvent("session.", { allServers: true });
-    if (sesSub && typeof sesSub.Connect === "function") {
-      sesSub.Connect((ev) => {
-        if (!ev || !ev.type) return;
-        const d = ev.data || {}, info = d.info || d;
+    const createdSub = Server.OnEvent("session.created", { allServers: true });
+    if (createdSub && typeof createdSub.Connect === "function") {
+      createdSub.Connect((ev) => {
+        const d = (ev && ev.data) || {}, info = d.info || d;
         const sid = String(d.sessionID || d.sessionId || info.id || "");
-        if (ev.type === "session.created" && state.rootSessionId && sid && isChildOfRoot(sid, state.rootSessionId)) changed.Fire();
-        if (sid && agentTabs.has(sid) && AGENT_EVENTS.has(ev.type)) scheduleAgentRefresh(sid);
+        if (state.rootSessionId && sid && isChildOfRoot(sid, state.rootSessionId)) changed.Fire();
       });
     }
   }
   if (Server && Server.Connected && typeof Server.Connected.Connect === "function") {
-    Server.Connected.Connect((connected) => {
-      if (!connected) return;
-      runAsync(fetchAll);
-      for (const subId of agentTabs.keys()) runAsync(() => fetchAgentTab(subId, true));
-    });
+    Server.Connected.Connect((connected) => { if (connected) runAsync(fetchAll); });
   }
   if (Sessions && Sessions.Changed && typeof Sessions.Changed.Connect === "function") {
     Sessions.Changed.Connect((s) => {
-      if (!s || !s.id) return;
-      const id = String(s.id);
-      if (agentTabs.has(id)) { changed.Fire(); scheduleAgentRefresh(id); }
-      else if (s.parentId && state.rootSessionId && isChildOfRoot(id, state.rootSessionId)) changed.Fire();
+      if (s && s.id && s.parentId && state.rootSessionId && isChildOfRoot(String(s.id), state.rootSessionId)) changed.Fire();
     });
   }
   if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
@@ -1031,40 +710,6 @@ module.exports = plugin.defineWindow((ctx) => {
       const widthBucket = Math.round(panelWidth / 24);
       const version = (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev + ":" + widthBucket;
       return view.Memo("board", version, () => renderPanel(view, live, cv, panelWidth, widthBucket));
-    },
-  });
-  ctx.AddPanel({
-    id: "agent", title: "Subagent", icon: "comment", width: 420, launcher: false, transient: true,
-    list: (_sid, open) => {
-      changed.Version();
-      const out = [];
-      if (!Array.isArray(open)) return out;
-      for (const inst of open) {
-        const subId = agentSubId(inst);
-        if (!subId) continue;
-        const s = sessionInfo(subId);
-        out.push({
-          instance: inst,
-          title: truncate(agentTitle(subId), 24),
-          icon: s && s.busy ? "status-active" : "comment",
-        });
-      }
-      return out;
-    },
-    render: (view, props) => {
-      const subId = agentSubId(props && props.instance);
-      if (!subId) return null;
-      const live = isLive(), cv = changed.Version();
-      const panelWidth = props && typeof props.width === "number" && props.width > 0 ? props.width : 420;
-      const widthBucket = Math.round(panelWidth / 24);
-      const s = sessionInfo(subId);
-      const sVer = s ? (s.busy ? "1" : "0") + ":" + (s.version || 0) : "0";
-      const version = (live ? "1" : "0") + ":" + subId + ":" + cv + ":" + widthBucket + ":" + sVer;
-      return view.Memo("agent:" + subId, version, () => renderAgentPanel(view, subId, live, cv, widthBucket));
-    },
-    onClose: (props) => {
-      const subId = agentSubId(props && props.instance);
-      if (subId) disposeAgentTab(subId);
     },
   });
   runAsync(fetchAll);
