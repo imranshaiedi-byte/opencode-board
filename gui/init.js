@@ -31,6 +31,13 @@ function folderName(dir) {
   return "";
 }
 
+function fmt12h(hours, minutes) {
+  const suffix = hours >= 12 ? "PM" : "AM";
+  const h12 = hours % 12 || 12;
+  const mm = (minutes < 10 ? "0" : "") + minutes;
+  return h12 + ":" + mm + " " + suffix;
+}
+
 function fmtTime(ts, sys) {
   if (!ts) return "";
   const ms = Date.parse(ts);
@@ -38,20 +45,19 @@ function fmtTime(ts, sys) {
     const s = String(ts);
     return s.length >= 16 ? s.slice(11, 16) : s;
   }
-  const p = (n) => (n < 10 ? "0" : "") + n;
   if (sys && typeof sys.UtcOffset === "function") {
     try {
       const offsetSec = Number(sys.UtcOffset(ms));
       if (Number.isFinite(offsetSec)) {
         const local = new Date(ms + offsetSec * 1000);
-        return p(local.getUTCHours()) + ":" + p(local.getUTCMinutes());
+        return fmt12h(local.getUTCHours(), local.getUTCMinutes());
       }
     } catch (_) {
       // Fall back to JS Date local time below.
     }
   }
   const d = new Date(ms);
-  return p(d.getHours()) + ":" + p(d.getMinutes());
+  return fmt12h(d.getHours(), d.getMinutes());
 }
 
 function hashToken(seed) {
@@ -999,18 +1005,21 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         [
           ui.row({ w: "full", gap: 10, align: "start" }, [
-            ui.box({ w: 22, pt: 2, center: true, shrink: false }, [
-              ui.text(time, {
-                size: 10,
-                color: "text-faint",
-                tabular: true,
-                noWrap: true,
-                revealOnHover: true,
-              }),
-            ]),
+            ui.box({ w: 22, shrink: false }, []),
             ui.col({ grow: 1, shrink: true, gap: 3 }, [
               ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true }),
             ]),
+            time
+              ? ui.box({ pt: 2, shrink: false }, [
+                  ui.text(time, {
+                    size: 11,
+                    color: "text-faint",
+                    tabular: true,
+                    noWrap: true,
+                    revealOnHover: true,
+                  }),
+                ])
+              : null,
           ]),
         ]
       );
