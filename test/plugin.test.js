@@ -6,7 +6,7 @@ import path from "node:path";
 import plugin from "../src/index.js";
 import { _resetCache, boardFilePath, shortSession } from "../src/store.js";
 
-async function setup(t) {
+async function setup(t, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-board-"));
   const prevDir = process.env.OPENCODE_BOARD_DIR;
   process.env.OPENCODE_BOARD_DIR = dir;
@@ -22,6 +22,7 @@ async function setup(t) {
     fail: new Map(),
     disposed: [],
     sessions: new Map(),
+    skills: new Map(),
   };
 
   for (const [id, parentID, title] of [
@@ -84,6 +85,21 @@ async function setup(t) {
         };
       },
     },
+    skill: {
+      transform: async (fn) => {
+        fn({
+          get: (id) => state.skills.get(id),
+          add: (skill) => state.skills.set(skill.id, skill),
+        });
+        let disposed = false;
+        return {
+          dispose: () => {
+            if (!disposed) state.disposed.push("skills");
+            disposed = true;
+          },
+        };
+      },
+    },
     session: {
       get: async ({ sessionID }) => {
         const info = state.sessions.get(sessionID);
@@ -112,6 +128,15 @@ async function setup(t) {
       },
     },
   };
+
+  if (opts.existingSwarmSkill) {
+    state.skills.set("swarm", {
+      id: "swarm",
+      name: "Swarm",
+      content: opts.existingSwarmSkill,
+      path: "user-custom.md",
+    });
+  }
 
   const cleanup = await plugin.setup(ctx);
   t.after(async () => {
@@ -196,6 +221,15 @@ test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) =>
 
   assert.equal(typeof h.state.toolHooks.get("execute.after"), "function");
 
+  const swarmSkill = h.state.skills.get("swarm");
+  assert.ok(swarmSkill, "bundled swarm skill registered when absent");
+  assert.equal(swarmSkill.id, "swarm");
+  assert.equal(swarmSkill.name, "Swarm");
+  assert.match(swarmSkill.description, /maximum subagent orchestration/i);
+  assert.match(swarmSkill.content, /Board coordination/);
+  assert.match(swarmSkill.content, /board_post/);
+  assert.equal(fs.existsSync(swarmSkill.path), true);
+
   const first = await h.post({ text: "hello" }, "ses_A");
   assert.equal(first.content, "Posted #1");
 
@@ -203,9 +237,18 @@ test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) =>
   assert.deepEqual(h.state.disposed.sort(), [
     "rpc",
     "session-hook:context",
+    "skills",
     "tool-hook:execute.after",
     "tools",
   ]);
+});
+
+test("bundled swarm skill does not override an existing user-installed swarm skill", async (t) => {
+  const h = await setup(t, { existingSwarmSkill: "my custom swarm skill" });
+  const existing = h.state.skills.get("swarm");
+  assert.equal(existing.content, "my custom swarm skill");
+  assert.equal(existing.path, "user-custom.md");
+  assert.equal(h.state.skills.size, 1);
 });
 
 test("session tree shares one board while separate roots stay isolated", async (t) => {

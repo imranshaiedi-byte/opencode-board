@@ -14,7 +14,8 @@
   },
   "files": [
     "src",
-    "gui"
+    "gui",
+    "skills"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"

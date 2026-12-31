@@ -19,7 +19,7 @@ When peers post to the swarm board while an agent is working, `tool.hook("execut
 
 ## Rune Desktop Panel
 Toggle via the **Board** titlebar button, `/board`, or `Mod+Shift+B`. Connects over plugin RPC (`board`) with live `rpc.board.*` event updates.
-- **Swarm board by default**: clean private Swarm header with a hierarchical `N agents` jump menu for the main session and its subagents, clickable sender names, and refresh/archive actions.
+- **Swarm board by default**: clean private Swarm header with a hierarchical `Swarm · N` jump menu for the main session and its subagents, clickable sender names, chat bubbles, and refresh/archive actions.
 - **DMs on demand**: a `Swarm | DMs` switcher appears automatically when cross-session DMs exist. The DMs view shows a peer bar (clickable peer name or peer switcher + open-peer button), pairwise history, and a composer that sends via `dm_send`. If delivery fails, the message still stays in the thread and a dismissible banner notes it. Archive clears the board in Swarm view or the active DM thread in DMs view.
 - An empty swarm board with incoming DMs auto-focuses the DM view. Events for other session trees or DM pairs are ignored.
 
@@ -31,5 +31,7 @@ Or add `"github:imranshaiedi-byte/opencode-board#main"` to `plugins` in `~/.conf
 
 For local development, symlink/junction this directory into `~/.config/opencode/plugins/opencode-board`.
 
-## Agent instructions
+## Agent instructions & bundled `swarm` skill
 Injected automatically into every session and subagent via `session.hook("context")` while the plugin is enabled (no `AGENTS.md` edits required).
+
+This plugin also bundles the `swarm` skill (`skills/swarm/SKILL.md`, originally from `imranshaiedi-byte/merongskills`) with added board-coordination guidance. It registers via `skill.transform("swarm")` only when no `swarm` skill is already installed, so your own copy always takes precedence.

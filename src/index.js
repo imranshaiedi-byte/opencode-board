@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   normalizeSessionRef,
   shortSession,
@@ -13,11 +15,31 @@ import {
 import { BoardRpc } from "./rpc.js";
 
 const RECENT_WINDOW_MS = 5 * 60 * 1000;
+const SKILL_ID = "swarm";
+const SKILL_FILE = fileURLToPath(new URL("../skills/swarm/SKILL.md", import.meta.url));
+
+function parseFrontMatter(text) {
+  const raw = String(text ?? "").replace(/^\uFEFF/, "");
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (!match) return { data: {}, content: raw };
+  const data = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const hit = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!hit) continue;
+    let value = hit[2].trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1);
+    }
+    data[hit[1]] = value;
+  }
+  return { data, content: raw.slice(match[0].length) };
+}
 
 const BOARD_INSTRUCTIONS = [
   "## Swarm Board (`board_post` / `board_read`) & Cross-Session DMs (`session_send`)",
   "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, decisions, or blockers with `board_post` (set `wake: true` only for blockers or design decisions that need the main coordinator to step in now), and call `board_read` when a `[board: ...]` notice appears or before shared edits.",
   "- Cross-session: use `session_send({ to, text })` to message another session directly (e.g. from `@session:ses_...`). Never reply to pure acknowledgments.",
+  "- Orchestrating parallel subagents: load the `swarm` skill (bundled with this plugin when you have no own copy) for parallelization, exclusive write ownership, and wave planning.",
 ].join("\n");
 
 export default {
@@ -31,6 +53,7 @@ export default {
     let toolReg;
     let toolHookReg;
     let contextReg;
+    let skillReg;
 
     const norm = (value) => (value == null ? "" : normalizeSessionRef(value));
 
@@ -453,7 +476,23 @@ export default {
           })
         : null;
 
+    skillReg =
+      typeof plugin.skill?.transform === "function" && fs.existsSync(SKILL_FILE)
+        ? await plugin.skill.transform((editor) => {
+            if (editor.get(SKILL_ID)) return;
+            const { data, content } = parseFrontMatter(fs.readFileSync(SKILL_FILE, "utf8"));
+            editor.add({
+              id: SKILL_ID,
+              name: data.name || "Swarm",
+              ...(data.description ? { description: data.description } : {}),
+              path: SKILL_FILE,
+              content,
+            });
+          })
+        : null;
+
     return () => {
+      skillReg?.dispose?.();
       toolHookReg?.dispose?.();
       contextReg?.dispose?.();
       toolReg?.dispose?.();
