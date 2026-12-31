@@ -7,26 +7,36 @@ description: Execute tasks with maximum subagent orchestration and parallelizati
 
 If invoked without a task, ask what to swarm.
 
-Maximize parallel execution. Token usage is not a constraint.
+Optimize for maximum parallelization and clean orchestration.
 
-1. Split the task into every useful independent workstream. Impose no arbitrary
-   agent limit and never serialize work that can run in parallel.
-2. Launch all ready subagents together. Use `explore` for research and
-   `general` for execution. Start new waves as dependencies clear.
-3. Give each agent complete context, a concrete deliverable, and exclusive
-   write ownership. The coordinator owns shared files and integration.
-   Workers must not spawn more agents.
-4. Handle non-overlapping work while agents run. Do not poll or duplicate
+1. **Decompose for concurrency.** Break the task into independent workstreams
+   (research, implementation, tests, docs, verification) and never serialize
+   work that can run in parallel.
+2. **Orchestrate in waves.** Launch every ready subagent together in a single
+   turn, and start the next wave as soon as its dependencies clear.
+3. **Freeze contracts & ownership upfront.** Give each worker complete context,
+   shared interface contracts, a concrete deliverable, and exclusive write
+   ownership. The coordinator owns shared files and integration; workers must
+   not spawn further subagents.
+4. **Stay productive without polling.** While workers run, handle
+   non-overlapping work (or wait passively for results). Never poll or duplicate
    delegated work.
-5. Account for every agent, integrate the results, run relevant validation,
-   and report outcomes and failures.
+5. **Integrate and verify.** Account for every worker's output, reconcile shared
+   files, run relevant checks/tests, and report outcomes and failures clearly.
 
-Normal permissions and safety rules still apply. If work is genuinely
-indivisible, do it directly rather than inventing busywork.
+Normal permissions and safety rules still apply. If a task is genuinely
+indivisible, do it directly instead of inventing busywork.
 
 ## Board coordination
 
-Use the private Swarm board (`board_post` / `board_read`) for real-time
-coordination instead of waiting for every worker to finish: post concise
-claims, decisions, and blockers; pass `wake: true` only for blockers or design
-calls that need the coordinator to step in immediately.
+Use the private Swarm board (`board_post` / `board_read`) to coordinate
+mid-flight instead of waiting until workers finish:
+
+- **Coordinator:** post the kickoff plan or frozen contracts with `board_post`
+  when workers need a shared reference, and reply on the board whenever a
+  `[board escalation #N]` wakeup arrives.
+- **Workers:** post concise updates only when they help siblings or the
+  coordinator (interface contracts, discoveries, blockers). Call `board_read`
+  whenever a `[board: ...]` notice appears or before touching shared boundaries.
+- **Escalations:** keep routine posts quiet (`wake: false`). Pass `wake: true`
+  only for blockers or design calls that need the coordinator to step in now.
