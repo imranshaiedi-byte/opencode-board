@@ -4,6 +4,17 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 
 const ROOM_LIMIT = 200;
+const GROUP_WINDOW_MS = 5 * 60 * 1000;
+const AVATAR_TOKENS = [
+  "avatar-blue",
+  "avatar-purple",
+  "avatar-cyan",
+  "avatar-green",
+  "avatar-orange",
+  "avatar-pink",
+  "avatar-yellow",
+  "avatar-red",
+];
 
 function shortId(id) {
   const s = String(id || "");
@@ -25,18 +36,40 @@ function fmtTime(ts) {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) {
     const s = String(ts);
-    return s.length >= 19 ? s.slice(11, 19) : s;
+    return s.length >= 16 ? s.slice(11, 16) : s;
   }
   const p = (n) => (n < 10 ? "0" : "") + n;
-  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  return p(d.getHours()) + ":" + p(d.getMinutes());
 }
 
-function senderText(entry) {
-  const label = entry && entry.label ? String(entry.label) : "";
-  const from = entry && entry.from ? String(entry.from) : "";
-  const sid = shortId(from);
-  if (label && sid && label !== from) return label + " \u00b7 " + sid;
-  return label || sid || "unknown";
+function hashToken(seed) {
+  const s = String(seed || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return AVATAR_TOKENS[(h >>> 0) % AVATAR_TOKENS.length];
+}
+
+function avatarInitial(name) {
+  const s = String(name || "").trim();
+  if (!s) return "?";
+  const match = s.match(/[A-Za-z0-9]/);
+  return (match ? match[0] : s.charAt(0)).toUpperCase();
+}
+
+function isGroupedWithPrev(prev, curr) {
+  if (!prev || !curr) return false;
+  if (String(prev.from || "") !== String(curr.from || "")) return false;
+  if (String(prev.label || "") !== String(curr.label || "")) return false;
+  if (Array.isArray(curr.mentions) && curr.mentions.length > 0) return false;
+  const t1 = Date.parse(prev.ts || "");
+  const t2 = Date.parse(curr.ts || "");
+  if (!Number.isNaN(t1) && !Number.isNaN(t2) && Math.abs(t2 - t1) > GROUP_WINDOW_MS) {
+    return false;
+  }
+  return true;
 }
 
 function unwrapRpc(res) {
@@ -75,6 +108,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const Layout = get("Layout");
   const Server = get("Server");
   const Sessions = get("Sessions");
+  const System = get("System");
+  const Toast = get("Toast");
 
   const changed = ctx.CreateSignal();
   const editor = ctx.CreateEditor("");
@@ -110,19 +145,79 @@ module.exports = plugin.defineWindow((ctx) => {
     return state.selectedRoom || state.recommendedRoom || state.defaultRoom || "";
   }
 
+  function sessionInfo(id) {
+    if (!id || !Sessions || typeof Sessions.Get !== "function") return null;
+    try {
+      return Sessions.Get(id) || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function roomLabel(meta) {
     const id = meta && meta.id ? String(meta.id) : "";
     if (!id) return "";
     if ((meta && meta.own) || (state.rootSessionId && id === state.rootSessionId)) {
       return "This session";
     }
-    const s = Sessions && typeof Sessions.Get === "function" ? Sessions.Get(id) : null;
+    const s = sessionInfo(id);
     if (s) {
       const title = String(s.title || "").trim() || shortId(id);
       const repo = folderName(s.directory);
       return repo ? title + " \u00b7 " + repo : title;
     }
     return id.startsWith("ses_") ? shortId(id) : id;
+  }
+
+  function mentionLabel(id) {
+    const s = sessionInfo(id);
+    if (s && s.title && String(s.title).trim()) {
+      const t = String(s.title).trim();
+      return t.length > 26 ? t.slice(0, 25) + "\u2026" : t;
+    }
+    return shortId(id);
+  }
+
+  function senderDisplay(entry) {
+    const from = entry && entry.from ? String(entry.from) : "";
+    const rawLabel = entry && entry.label ? String(entry.label).trim() : "";
+    const isHuman = from === "human";
+    if (isHuman) {
+      const name = !rawLabel || rawLabel.toLowerCase() === "you" ? "You" : rawLabel;
+      return { name: name, tag: "", isHuman: true, copyableId: "" };
+    }
+    const s = sessionInfo(from);
+    const title = s && s.title ? String(s.title).trim() : "";
+    if (rawLabel) {
+      return {
+        name: rawLabel,
+        tag: from ? shortId(from) : "",
+        isHuman: false,
+        copyableId: from.startsWith("ses_") ? from : "",
+      };
+    }
+    if (title) {
+      return {
+        name: title.length > 28 ? title.slice(0, 27) + "\u2026" : title,
+        tag: shortId(from),
+        isHuman: false,
+        copyableId: from.startsWith("ses_") ? from : "",
+      };
+    }
+    return {
+      name: shortId(from) || "Agent",
+      tag: "",
+      isHuman: false,
+      copyableId: from.startsWith("ses_") ? from : "",
+    };
+  }
+
+  function copyMention(sessionId) {
+    if (!sessionId || !System || typeof System.CopyText !== "function") return;
+    System.CopyText("@session:" + sessionId);
+    if (Toast && typeof Toast.Info === "function") {
+      Toast.Info("Copied mention", "@session:" + shortId(sessionId));
+    }
   }
 
   function isLive() {
@@ -203,7 +298,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const idx = state.rooms.findIndex((r) => r && r.id === room);
     if (idx < 0) return;
     const copy = state.rooms.slice();
-    copy[idx] = Object.assign({}, copy[idx], { count: 0, last_id: 0 });
+    copy[idx] = Object.assign({}, copy[idx], { count: 0, last_id: 0, members: copy[idx].own ? [room] : [] });
     state.rooms = copy;
   }
 
@@ -412,6 +507,9 @@ module.exports = plugin.defineWindow((ctx) => {
         state.entries = [];
         state.scrollToIndex = null;
         markRoomCleared(room);
+        if (Toast && typeof Toast.Info === "function") {
+          Toast.Info("Board archived");
+        }
       }
     } catch (e) {
       state.error = errText(e);
@@ -472,39 +570,336 @@ module.exports = plugin.defineWindow((ctx) => {
     if (Layout && typeof Layout.TogglePanel === "function") Layout.TogglePanel("board");
   }
 
-  function renderEntry(view, entry) {
-    if (!entry) return ui.row({}, []);
-    const meta = [
-      ui.badge({ text: "#" + entry.id, variant: "subtle", mono: true }),
-      ui.text(senderText(entry), { size: 12, weight: "medium", color: "text-strong" }),
+  function renderAvatar(sender) {
+    const fill = sender.isHuman ? "accent" : hashToken(sender.name + ":" + sender.tag);
+    const ink = sender.isHuman ? "text-on-accent" : "avatar-text";
+    return ui.box(
+      {
+        w: 22,
+        h: 22,
+        radius: 11,
+        fill: fill,
+        border: sender.isHuman ? undefined : "avatar-ring",
+        borderWidth: sender.isHuman ? undefined : 1,
+        center: true,
+        shrink: false,
+        mt: 1,
+      },
+      [
+        ui.text(avatarInitial(sender.name), {
+          size: 11,
+          weight: "semibold",
+          color: ink,
+          noWrap: true,
+        }),
+      ]
+    );
+  }
+
+  function renderMentions(mentions) {
+    const chips = [
+      ui.icon("arrow-right", { size: 11, color: "icon-weaker" }),
     ];
+    for (let i = 0; i < mentions.length; i++) {
+      chips.push(
+        ui.box(
+          {
+            px: 6,
+            py: 1,
+            radius: 4,
+            fill: "accent-subtle",
+          },
+          [
+            ui.text("@" + mentionLabel(mentions[i]), {
+              size: 11,
+              weight: "medium",
+              color: "text-interactive",
+              noWrap: true,
+            }),
+          ]
+        )
+      );
+    }
+    return ui.row({ gap: 5, align: "center", wrap: true }, chips);
+  }
+
+  function renderEntry(view, entries, index) {
+    const entry = entries[index];
+    if (!entry) return ui.row({}, []);
+    const prev = index > 0 ? entries[index - 1] : null;
+    const grouped = isGroupedWithPrev(prev, entry);
+    const sender = senderDisplay(entry);
     const mentions = Array.isArray(entry.mentions) ? entry.mentions : [];
-    if (mentions.length) {
+    const time = fmtTime(entry.ts);
+    const rowFill = sender.isHuman ? "accent-subtle" : undefined;
+
+    if (grouped) {
+      return ui.box(
+        {
+          w: "full",
+          px: 10,
+          py: 4,
+          radius: 8,
+          fill: rowFill,
+          hover: sender.isHuman ? undefined : "surface-hover",
+          hoverGroup: true,
+        },
+        [
+          ui.row({ w: "full", gap: 10, align: "start" }, [
+            ui.box({ w: 22, pt: 2, center: true, shrink: false }, [
+              ui.text(time, {
+                size: 10,
+                color: "text-faint",
+                tabular: true,
+                noWrap: true,
+                revealOnHover: true,
+              }),
+            ]),
+            ui.col({ grow: 1, shrink: true, gap: 3 }, [
+              ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true }),
+            ]),
+          ]),
+        ]
+      );
+    }
+
+    const meta = [
+      ui.text(sender.name, {
+        size: 12,
+        weight: "semibold",
+        color: sender.isHuman ? "accent" : "text-strong",
+        truncate: true,
+      }),
+    ];
+    if (sender.tag) {
       meta.push(
-        ui.badge({
-          text: "-> " + mentions.map(shortId).join(", "),
-          variant: "subtle",
+        ui.text(sender.tag, {
+          size: 11,
+          color: "text-faint",
           mono: true,
+          noWrap: true,
         })
       );
     }
-    meta.push(ui.text(fmtTime(entry.ts), { size: 11, color: "text-weaker", tabular: true }));
-    return ui.frame(
+    meta.push(ui.spacer({ grow: 1 }));
+    if (sender.copyableId && System && typeof System.CopyText === "function") {
+      const targetId = sender.copyableId;
+      meta.push(
+        ui.box(
+          {
+            w: 20,
+            h: 20,
+            radius: 5,
+            center: true,
+            hover: "surface-2",
+            revealOnHover: true,
+            cursor: "pointer",
+            label: "Copy @session mention",
+            help: "Copy @session mention",
+            onPress: view.Handler(() => copyMention(targetId)),
+          },
+          [ui.icon("copy", { size: 12, color: "icon-weak" })]
+        )
+      );
+    }
+    if (time) {
+      meta.push(
+        ui.text(time, {
+          size: 11,
+          color: "text-faint",
+          tabular: true,
+          noWrap: true,
+        })
+      );
+    }
+
+    const content = [ui.row({ w: "full", gap: 6, align: "center" }, meta)];
+    if (mentions.length > 0) {
+      content.push(renderMentions(mentions));
+    }
+    content.push(
+      ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true })
+    );
+
+    return ui.box(
       {
-        direction: "col",
         w: "full",
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 6,
-        pad: 8,
-        gap: 4,
+        pt: index === 0 ? 6 : 8,
+        pb: 6,
+        px: 10,
+        radius: 8,
+        fill: rowFill,
+        hover: sender.isHuman ? undefined : "surface-hover",
+        hoverGroup: true,
       },
       [
-        ui.row({ gap: 6, align: "center" }, meta),
-        ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true }),
+        ui.row({ w: "full", gap: 10, align: "start" }, [
+          renderAvatar(sender),
+          ui.col({ grow: 1, shrink: true, gap: 4 }, content),
+        ]),
       ]
     );
+  }
+
+  function renderHeader(view, live, sid, room, rooms, members, entries) {
+    const hasMultiple = rooms.length > 1;
+    const activeMeta = rooms.find((r) => r && r.id === room) || null;
+    const isShared = members.length > 1 || (activeMeta && !activeMeta.own);
+    const left = [];
+
+    if (hasMultiple) {
+      const options = rooms.map((r) => ({ value: r.id, label: roomLabel(r) }));
+      left.push(
+        ui.col({ grow: 1, shrink: true }, [
+          ui.select({
+            value: room,
+            placeholder: "Select board",
+            options: options,
+            disabled: !sid || !live,
+            onChange: view.Handler((e) => {
+              const v = e && e.value;
+              if (typeof v === "string") switchRoom(v);
+            }),
+          }),
+        ])
+      );
+    } else {
+      left.push(
+        ui.icon(isShared ? "share" : "lock", {
+          size: 13,
+          color: isShared ? "accent" : "icon-weak",
+        }),
+        ui.text(sid ? roomLabel(activeMeta || { id: room, own: true }) : "Board", {
+          size: 13,
+          weight: "semibold",
+          color: "text-strong",
+          truncate: true,
+        })
+      );
+      if (entries.length > 0) {
+        left.push(
+          ui.text(String(entries.length), {
+            size: 11,
+            color: "text-faint",
+            tabular: true,
+            noWrap: true,
+          })
+        );
+      }
+      left.push(ui.spacer({ grow: 1 }));
+    }
+
+    if (members.length > 1) {
+      left.push(
+        ui.badge({
+          text: members.length + " sessions",
+          variant: "accent",
+        })
+      );
+    }
+
+    const actions = [
+      state.loading
+        ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
+        : ui.iconButton({
+            icon: "refresh",
+            variant: "ghost-muted",
+            size: "small",
+            label: "Refresh board",
+            help: "Refresh",
+            disabled: !sid || !live,
+            onPress: view.Handler(() => {
+              runAsync(fetchRoomsAndEntries);
+            }),
+          }),
+      ui.iconButton({
+        icon: "archive",
+        variant: "ghost-muted",
+        size: "small",
+        label: "Archive board",
+        help: "Archive & clear",
+        disabled: !sid || !live || state.clearing || entries.length === 0,
+        onPress: view.Handler(() => {
+          runAsync(archive);
+        }),
+      }),
+    ];
+
+    return ui.col({ w: "full" }, [
+      ui.row(
+        {
+          w: "full",
+          px: 12,
+          py: 8,
+          gap: 6,
+          align: "center",
+        },
+        left.concat(actions)
+      ),
+      ui.divider({ color: "border-weak" }),
+    ]);
+  }
+
+  function renderEmptyState(sid, isShared) {
+    if (!sid) {
+      return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
+        ui.box(
+          {
+            w: 38,
+            h: 38,
+            radius: 10,
+            fill: "surface-1",
+            border: "border-weak",
+            borderWidth: 1,
+            center: true,
+          },
+          [ui.icon("comment", { size: 17, color: "icon-weak" })]
+        ),
+        ui.text("No active session", { size: 13, weight: "semibold", color: "text-strong" }),
+        ui.text("Open a session to view its private board.", {
+          size: 12,
+          color: "text-weak",
+          textAlign: "center",
+          wrap: true,
+          maxW: 240,
+        }),
+      ]);
+    }
+    if (state.loading) {
+      return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 10 }, [
+        ui.loader({ size: 18 }),
+        ui.text("Loading board\u2026", { size: 12, color: "text-weak" }),
+      ]);
+    }
+    return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
+      ui.box(
+        {
+          w: 38,
+          h: 38,
+          radius: 10,
+          fill: "surface-1",
+          border: "border-weak",
+          borderWidth: 1,
+          center: true,
+        },
+        [ui.icon(isShared ? "share" : "lock", { size: 17, color: "icon-weak" })]
+      ),
+      ui.text(isShared ? "Shared board" : "Private session board", {
+        size: 13,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.text(
+        "Subagents in this session coordinate here automatically. Mention @session:\u2026 to invite another tab.",
+        {
+          size: 12,
+          color: "text-weak",
+          textAlign: "center",
+          wrap: true,
+          maxW: 250,
+        }
+      ),
+    ]);
   }
 
   function renderPanel(view, live, cv) {
@@ -521,84 +916,47 @@ module.exports = plugin.defineWindow((ctx) => {
         updated_at: null,
       });
     }
-    const roomOptions = rooms.map((r) => ({ value: r.id, label: roomLabel(r) }));
     const activeMeta = rooms.find((r) => r && r.id === room) || null;
     const members = activeMeta && Array.isArray(activeMeta.members) ? activeMeta.members : [];
+    const isShared = members.length > 1 || (activeMeta && !activeMeta.own);
     const entries = state.entries;
     const sections = [];
 
-    const header = [
-      ui.col({ grow: 1 }, [
-        ui.select({
-          value: room,
-          placeholder: sid ? "Select board" : "No session",
-          options: roomOptions,
-          disabled: !sid || !live,
-          onChange: view.Handler((e) => {
-            const v = e && e.value;
-            if (typeof v === "string") switchRoom(v);
-          }),
-        }),
-      ]),
-    ];
-    if (members.length > 1) {
-      header.push(ui.badge({ text: members.length + " sessions", variant: "subtle" }));
-    }
-    header.push(
-      ui.button({
-        icon: "refresh",
-        size: "small",
-        loading: !!state.loading,
-        disabled: !sid,
-        onPress: view.Handler(() => {
-          runAsync(fetchRoomsAndEntries);
-        }),
-      }),
-      ui.button({
-        text: "Archive",
-        icon: "archive",
-        size: "small",
-        disabled: !sid || state.clearing || entries.length === 0,
-        loading: !!state.clearing,
-        onPress: view.Handler(() => {
-          runAsync(archive);
-        }),
-      })
-    );
-
-    sections.push(
-      ui.frame(
-        {
-          direction: "row",
-          w: "full",
-          fill: "surface-1",
-          border: "border-weak",
-          borderWidth: 1,
-          pad: 8,
-          gap: 6,
-          align: "center",
-        },
-        header
-      )
-    );
+    sections.push(renderHeader(view, live, sid, room, rooms, members, entries));
 
     if (state.error) {
       sections.push(
-        ui.col({ w: "full", px: 6, py: 2 }, [
+        ui.col({ w: "full", px: 12, pt: 8 }, [
           ui.frame(
             {
               direction: "row",
               w: "full",
-              fill: "surface-1",
-              border: "border-base",
-              borderWidth: 1,
-              pad: 6,
-              gap: 6,
+              fill: "status-danger-bg",
+              radius: 8,
+              px: 10,
+              py: 6,
+              gap: 8,
               align: "center",
             },
             [
-              ui.badge({ text: "Error", variant: "danger" }),
-              ui.text(state.error, { size: 12, color: "text-base", wrap: true }),
+              ui.icon("circle-exclamation", { size: 14, color: "status-danger-strong" }),
+              ui.text(state.error, {
+                size: 12,
+                color: "status-danger-strong",
+                wrap: true,
+                grow: 1,
+              }),
+              ui.iconButton({
+                icon: "circle-x",
+                variant: "ghost",
+                size: "small",
+                color: "status-danger-strong",
+                label: "Dismiss error",
+                onPress: view.Handler(() => {
+                  state.error = "";
+                  changed.Fire();
+                }),
+              }),
             ]
           ),
         ])
@@ -606,11 +964,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     let body;
-    if (!sid) {
-      body = ui.col({ grow: 1, align: "center", justify: "center", pad: 16 }, [
-        ui.text("Open a session to view its board.", { size: 12, color: "text-weaker", wrap: true }),
-      ]);
-    } else if (entries.length > 0) {
+    if (!sid || entries.length === 0) {
+      body = renderEmptyState(sid, isShared);
+    } else {
       const scrollIdx =
         state.scrollToIndex == null
           ? undefined
@@ -619,56 +975,63 @@ module.exports = plugin.defineWindow((ctx) => {
         w: "full",
         grow: 1,
         count: entries.length,
-        estimatedRowHeight: 84,
+        estimatedRowHeight: 68,
         version: cv,
         rowKey: (i) => String(entries[i] && entries[i].id != null ? entries[i].id : i),
-        renderRow: (i) => renderEntry(view, entries[i]),
-        gap: 8,
+        renderRow: (i) => renderEntry(view, entries, i),
+        gap: 2,
         scrollToIndex: scrollIdx,
       });
-    } else {
-      const msg = state.loading ? "Loading board..." : "No messages yet.";
-      body = ui.col({ grow: 1, align: "center", justify: "center", pad: 16 }, [
-        ui.text(msg, { size: 12, color: "text-weaker", wrap: true }),
-      ]);
     }
-    sections.push(ui.col({ grow: 1, w: "full", px: 8, py: 4 }, [body]));
+    sections.push(ui.col({ grow: 1, w: "full", px: 6, py: 4 }, [body]));
 
     const submit = view.Handler(() => {
       runAsync(send);
     });
+    const hasText = String(editor.Text() || "").trim().length > 0;
+    const focused = typeof editor.Focused === "function" && editor.Focused();
     const disabled = state.sending || !live || !sid || !room;
+
     sections.push(
-      ui.frame(
-        {
-          direction: "row",
-          w: "full",
-          fill: "surface-1",
-          border: "border-weak",
-          borderWidth: 1,
-          pad: 8,
-          gap: 6,
-          align: "center",
-        },
-        [
-          ui.field({
-            editor: editor,
-            placeholder: "Message board (@session:ses_... to invite & wake)...",
-            size: "small",
-            grow: 1,
-            disabled: disabled,
-            onSubmit: submit,
-          }),
-          ui.button({
-            text: "Send",
-            variant: "primary",
-            size: "small",
-            disabled: disabled,
-            loading: !!state.sending,
-            onPress: submit,
-          }),
-        ]
-      )
+      ui.col({ w: "full", px: 12, pt: 4, pb: 12 }, [
+        ui.frame(
+          {
+            direction: "row",
+            w: "full",
+            fill: "surface-1",
+            border: focused ? "border-strong" : "border-base",
+            borderWidth: 1,
+            radius: 10,
+            pl: 12,
+            pr: 6,
+            py: 5,
+            gap: 6,
+            align: "center",
+          },
+          [
+            ui.field({
+              editor: editor,
+              variant: "bare",
+              placeholder: "Message board\u2026 (@session: to invite)",
+              size: "small",
+              grow: 1,
+              disabled: disabled,
+              onSubmit: submit,
+            }),
+            state.sending
+              ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
+              : ui.iconButton({
+                  icon: "arrow-up",
+                  variant: hasText && !disabled ? "submit" : "ghost-muted",
+                  size: "small",
+                  label: "Send message",
+                  help: "Send (Enter)",
+                  disabled: disabled || !hasText,
+                  onPress: submit,
+                }),
+          ]
+        ),
+      ])
     );
 
     return ui.col({ w: "full", h: "full", fill: "bg-base", gap: 0 }, sections);
