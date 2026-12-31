@@ -1262,7 +1262,6 @@ module.exports = plugin.defineWindow((ctx) => {
           placeholder: "Select conversation",
           options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
           disabled: !sid || !live,
-          w: 240,
           onChange: view.Handler((e) => {
             const v = e && e.value;
             if (typeof v === "string" && v) selectPeer(v);
