@@ -1,0 +1,22 @@
+{
+  "name": "opencode-board",
+  "version": "0.1.0",
+  "description": "Zero-dependency OpenCode v2 private session board plugin with invite-only cross-session sharing and Rune Desktop panel.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/imranshaiedi-byte/opencode-board.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./rpc": "./src/rpc.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

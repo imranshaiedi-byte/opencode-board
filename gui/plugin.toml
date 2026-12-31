@@ -1,0 +1,7 @@
+id = "opencode-board"
+name = "Board"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "Live shared blackboard and chatroom panel for parallel subagents and cross-session coordination."
+capabilities = ["server-rpc"]
