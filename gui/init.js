@@ -211,16 +211,10 @@ module.exports = plugin.defineWindow((ctx) => {
     const rows = [];
     const pushNode = (p, prefix, isChild) => {
       const id = p.id, s = sessionInfo(id), tab = findOpenTab(id);
-      const isCurrent = id === curId, isSubagent = isChild || !!(s && s.parentId), exists = !!(s || tab);
+      const isCurrent = id === curId, exists = !!(s || tab);
       const busy = isSubtreeBusy(id);
       const rawTitle = (s && s.title && String(s.title).trim()) || (tab && tab.title && String(tab.title).trim()) || p.label || shortId(id);
-      const repo = folderName((s && s.directory) || (tab && tab.directory));
-      const detail = busy
-        ? (isCurrent ? "working \u00b7 current" : "working")
-        : isSubagent
-          ? (isCurrent ? "subagent \u00b7 current" : !exists ? "subagent \u00b7 deleted" : "subagent")
-          : isCurrent ? (repo ? repo + " \u00b7 current" : "current") : !exists ? "deleted" : (repo || shortId(id));
-      rows.push({ id, title: prefix + rawTitle, detail, isCurrent, exists, busy });
+      rows.push({ id, title: prefix + rawTitle, detail: exists ? "" : "deleted", isCurrent, exists, busy });
       const kids = childrenOf.get(id) || [];
       for (let k = 0; k < kids.length; k++) {
         const branch = k === kids.length - 1 ? "\u2514 " : "\u251c ";
@@ -238,7 +232,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(participants) || !participants.length) return;
     const curId = currentSessionId();
     const items = buildMemberNodes(participants).map((r) => (r.kind === "separator" ? { kind: "separator" } : {
-      id: r.id, title: r.title, detail: r.detail, checked: r.isCurrent, enabled: r.exists,
+      id: r.id, title: r.title, detail: r.detail || undefined, checked: r.isCurrent, enabled: r.exists,
       icon: r.busy ? "status-active" : undefined,
     }));
     const picked = await Menu.OpenAsync({
@@ -259,6 +253,14 @@ module.exports = plugin.defineWindow((ctx) => {
         : r.isCurrent
           ? ui.icon("check", { size: 12, color: "icon-weak" })
           : null;
+      const rowKids = [
+        ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
+        ui.text(r.title, {
+          size: 12, weight: r.isCurrent ? "medium" : "regular",
+          color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
+        }),
+      ];
+      if (r.detail) rowKids.push(ui.text(r.detail, { size: 11, color: "text-faint", noWrap: true, shrink: false }));
       kids.push(ui.box({
         w: "full", minW: 0, px: 8, py: 5, radius: 6,
         hover: r.exists ? "surface-hover" : undefined,
@@ -267,16 +269,7 @@ module.exports = plugin.defineWindow((ctx) => {
           if (Popover && typeof Popover.Close === "function") Popover.Close();
           if (!r.isCurrent) openSessionTab(r.id);
         }) : undefined,
-      }, [
-        ui.row({ w: "full", minW: 0, gap: 6, align: "center" }, [
-          ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
-          ui.text(r.title, {
-            size: 12, weight: r.isCurrent ? "medium" : "regular",
-            color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
-          }),
-          ui.text(r.detail, { size: 11, color: r.busy ? "accent" : "text-faint", noWrap: true, shrink: false }),
-        ]),
-      ]));
+      }, [ui.row({ w: "full", minW: 0, gap: 6, align: "center" }, rowKids)]));
     }
     return ui.frame({
       direction: "col", w: 310, maxH: 360, fill: "surface-1", border: "border-base",
