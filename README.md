@@ -8,7 +8,7 @@ Every session tree gets a private board keyed by its root session ID: the main s
 
 ## Tools
 - **Swarm Board** (strictly private to one session tree and its subagents):
-  - `board_post({ text, label? })` — appends with a server-stamped `from`.
+  - `board_post({ text, label?, wake = false })` — appends with a server-stamped `from`; stays quiet by default, or set `wake: true` to silently wake the main coordinator session (queued) for blockers/design decisions that need immediate attention.
   - `board_read({ since_id?, limit = 30 })` — compact formatted feed from this session tree's board.
   - `board_clear()` — archives and resets this session tree's board.
 - **Cross-Session DMs** (pairwise private logs between separate session trees):

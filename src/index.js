@@ -16,7 +16,7 @@ const RECENT_WINDOW_MS = 5 * 60 * 1000;
 
 const BOARD_INSTRUCTIONS = [
   "## Swarm Board (`board_post` / `board_read`) & Cross-Session DMs (`session_send`)",
-  "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, decisions, or blockers with `board_post` and call `board_read` when a `[board: ...]` notice appears or before shared edits.",
+  "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, decisions, or blockers with `board_post` (set `wake: true` only for blockers or design decisions that need the main coordinator to step in now), and call `board_read` when a `[board: ...]` notice appears or before shared edits.",
   "- Cross-session: use `session_send({ to, text })` to message another session directly (e.g. from `@session:ses_...`). Never reply to pure acknowledgments.",
 ].join("\n");
 
@@ -251,7 +251,8 @@ export default {
     toolReg = await plugin.tool.transform((editor) => {
       editor.add({
         name: "board_post",
-        description: "Post a concise coordination update to this session tree's private swarm board.",
+        description:
+          "Post a concise coordination update to this session tree's private swarm board. Quiet by default; set wake: true only for blockers or design decisions that need the main coordinator to step in now.",
         input: {
           type: "object",
           properties: {
@@ -259,6 +260,12 @@ export default {
             label: {
               type: "string",
               description: "Optional short sender label (e.g. backend, qa).",
+            },
+            wake: {
+              type: "boolean",
+              default: false,
+              description:
+                "Silently wake the main coordinator session (queued). Use only for blockers or decisions that cannot wait.",
             },
           },
           required: ["text"],
@@ -273,6 +280,44 @@ export default {
             text: input.text,
           });
           await emitEvent("board_posted", { root_session_id: callerRoot, entry });
+
+          if (input.wake === true && toolContext.sessionID && toolContext.sessionID !== callerRoot) {
+            const sender = entry.label || shortSession(toolContext.sessionID);
+            const wakeText = `[board escalation #${entry.id} from ${sender} (@session:${toolContext.sessionID})]: ${entry.text}`;
+            try {
+              if (typeof plugin.session?.synthetic === "function") {
+                await plugin.session.synthetic({
+                  sessionID: callerRoot,
+                  text: wakeText,
+                  delivery: "queue",
+                  metadata: {
+                    opencode_board: {
+                      kind: "board_wake",
+                      id: entry.id,
+                      from: toolContext.sessionID,
+                      root_session_id: callerRoot,
+                    },
+                  },
+                });
+              } else {
+                await plugin.session.prompt({
+                  sessionID: callerRoot,
+                  text: wakeText,
+                  delivery: "queue",
+                });
+              }
+              lastNotifiedId.set(
+                callerRoot,
+                Math.max(lastNotifiedId.get(callerRoot) ?? 0, entry.id),
+              );
+              return { content: `Posted #${entry.id}, woke coordinator` };
+            } catch (err) {
+              return {
+                content: `Posted #${entry.id}, wake failed: ${err?.message || String(err)}`,
+              };
+            }
+          }
+
           return { content: `Posted #${entry.id}` };
         },
       });

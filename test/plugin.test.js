@@ -679,3 +679,57 @@ test("board_clear tool archives, emits board_cleared, and reports empty boards",
   assert.equal(empty.content, "Board was already empty");
   assert.equal(h.state.events.filter((e) => e.name === "board_cleared").length, 2);
 });
+
+test("board_post wake: true escalates to the root coordinator via silent synthetic queue", async (t) => {
+  const h = await setup(t);
+
+  // Quiet by default — never wakes coordinator.
+  const quiet = await h.post({ text: "routine update", label: "backend" }, "ses_A_child");
+  assert.equal(quiet.content, "Posted #1");
+  assert.equal(h.state.prompts.length, 0);
+
+  // Root calling wake: true does not self-wake.
+  const selfWake = await h.post({ text: "main note", wake: true }, "ses_A");
+  assert.equal(selfWake.content, "Posted #2");
+  assert.equal(h.state.prompts.length, 0);
+
+  // Subagent calling wake: true silently queues a synthetic escalation to root ses_A.
+  const esc = await h.post(
+    { text: "Need design call on auth token TTL", label: "backend", wake: true },
+    "ses_A_child",
+  );
+  assert.equal(esc.content, "Posted #3, woke coordinator");
+  assert.deepEqual(h.state.prompts, [
+    {
+      sessionID: "ses_A",
+      text: "[board escalation #3 from backend (@session:ses_A_child)]: Need design call on auth token TTL",
+      delivery: "queue",
+      metadata: {
+        opencode_board: {
+          kind: "board_wake",
+          id: 3,
+          from: "ses_A_child",
+          root_session_id: "ses_A",
+        },
+      },
+    },
+  ]);
+
+  // Coordinator won't get a duplicate passive notice for #3 since it already got the wake.
+  const evMain = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "ok" },
+  };
+  await h.after(evMain);
+  assert.equal(evMain.result.content, "ok");
+
+  // Wake failure does not fail the board post.
+  h.state.fail.set("ses_A", "coordinator unavailable");
+  const failed = await h.post({ text: "blocked again", label: "qa", wake: true }, "ses_A_child");
+  assert.equal(failed.content, "Posted #4, wake failed: coordinator unavailable");
+  const { total } = await h.rpcRead({ session_id: "ses_A" });
+  assert.equal(total, 4);
+});
