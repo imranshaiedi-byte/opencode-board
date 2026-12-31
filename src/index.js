@@ -136,17 +136,23 @@ export default {
       });
       await emitEvent("dm_posted", { from_root: callerRoot, to_root: toRoot, entry });
 
+      const dmDescription = (sender, body) => {
+        const oneLine = String(body ?? "").replace(/\s+/g, " ").trim();
+        const preview = oneLine.length > 140 ? `${oneLine.slice(0, 139)}…` : oneLine;
+        return preview ? `DM from ${sender}: ${preview}` : `DM from ${sender}`;
+      };
+
       let promptText;
       let description;
       if (from === "human") {
         const sender = label || "you";
         promptText = `[DM from ${sender} (via @session:${callerRoot})]: ${entry.text}`;
-        description = `DM from ${sender}`;
+        description = dmDescription(sender, entry.text);
       } else {
         const title = await sessionTitle(callerRoot);
         const sender = title || label || shortSession(from);
         promptText = `[DM from ${sender} (@session:${from})]: ${entry.text}`;
-        description = `DM from ${sender}`;
+        description = dmDescription(sender, entry.text);
       }
 
       let delivered = false;
