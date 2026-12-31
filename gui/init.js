@@ -180,20 +180,43 @@ module.exports = plugin.defineWindow((ctx) => {
     return shortId(id);
   }
 
+  function rootOf(sessionId) {
+    let cur = sessionId;
+    const seen = new Set();
+    for (let i = 0; i < 16 && cur && !seen.has(cur); i++) {
+      seen.add(cur);
+      const s = sessionInfo(cur);
+      if (!s || !s.parentId) break;
+      cur = String(s.parentId);
+    }
+    return cur;
+  }
+
   function senderDisplay(entry) {
     const from = entry && entry.from ? String(entry.from) : "";
     const rawLabel = entry && entry.label ? String(entry.label).trim() : "";
     const isHuman = from === "human";
     if (isHuman) {
       const name = !rawLabel || rawLabel.toLowerCase() === "you" ? "You" : rawLabel;
-      return { name: name, tag: "", isHuman: true, copyableId: "" };
+      return { name: name, tag: "", tagMono: false, isHuman: true, copyableId: "" };
     }
     const s = sessionInfo(from);
     const title = s && s.title ? String(s.title).trim() : "";
+    let tag = from ? shortId(from) : "";
+    let tagMono = true;
+    if (s && s.parentId) {
+      const rootId = rootOf(from);
+      if (rootId && rootId !== from) {
+        const rootName = mentionLabel(rootId);
+        tag = "\u21b3 " + rootName;
+        tagMono = false;
+      }
+    }
     if (rawLabel) {
       return {
         name: rawLabel,
-        tag: from ? shortId(from) : "",
+        tag: tag,
+        tagMono: tagMono,
         isHuman: false,
         copyableId: from.startsWith("ses_") ? from : "",
       };
@@ -201,14 +224,16 @@ module.exports = plugin.defineWindow((ctx) => {
     if (title) {
       return {
         name: title.length > 28 ? title.slice(0, 27) + "\u2026" : title,
-        tag: shortId(from),
+        tag: tag,
+        tagMono: tagMono,
         isHuman: false,
         copyableId: from.startsWith("ses_") ? from : "",
       };
     }
     return {
       name: shortId(from) || "Agent",
-      tag: "",
+      tag: s && s.parentId ? tag : "",
+      tagMono: tagMono,
       isHuman: false,
       copyableId: from.startsWith("ses_") ? from : "",
     };
@@ -289,14 +314,50 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     const curId = currentSessionId();
-    const items = participants.map((p) => {
+    const byId = new Map();
+    for (let i = 0; i < participants.length; i++) {
+      byId.set(participants[i].id, participants[i]);
+    }
+
+    // Group subagents under their nearest ancestor present in the participant list.
+    const childrenOf = new Map();
+    const roots = [];
+    let hasSubagents = false;
+    for (let i = 0; i < participants.length; i++) {
+      const p = participants[i];
+      const s = sessionInfo(p.id);
+      let attachParent = null;
+      if (s && s.parentId) {
+        hasSubagents = true;
+        let cur = String(s.parentId);
+        const seen = new Set([p.id]);
+        for (let hop = 0; hop < 16 && cur && !seen.has(cur); hop++) {
+          seen.add(cur);
+          if (byId.has(cur)) {
+            attachParent = cur;
+            break;
+          }
+          const ps = sessionInfo(cur);
+          cur = ps && ps.parentId ? String(ps.parentId) : "";
+        }
+      }
+      if (attachParent) {
+        if (!childrenOf.has(attachParent)) childrenOf.set(attachParent, []);
+        childrenOf.get(attachParent).push(p);
+      } else {
+        roots.push(p);
+      }
+    }
+
+    const items = [];
+    const pushNode = (p, prefix, isChild) => {
       const id = p.id;
       const s = sessionInfo(id);
       const tab = findOpenTab(id);
       const isCurrent = id === curId;
-      const isSubagent = !!(s && s.parentId);
+      const isSubagent = isChild || !!(s && s.parentId);
       const exists = !!(s || tab);
-      const title =
+      const rawTitle =
         (s && s.title && String(s.title).trim()) ||
         (tab && tab.title && String(tab.title).trim()) ||
         p.label ||
@@ -304,7 +365,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const repo = folderName((s && s.directory) || (tab && tab.directory));
       let detail;
       if (isSubagent) {
-        detail = isCurrent ? "subagent \u00b7 current" : "subagent";
+        detail = isCurrent ? "subagent \u00b7 current" : exists ? "subagent" : "subagent \u00b7 deleted";
       } else if (isCurrent) {
         detail = repo ? repo + " \u00b7 current" : "current";
       } else if (!exists) {
@@ -312,20 +373,36 @@ module.exports = plugin.defineWindow((ctx) => {
       } else {
         detail = repo || shortId(id);
       }
-      return {
+      items.push({
         id: id,
-        title: title,
+        title: prefix + rawTitle,
         detail: detail,
         checked: isCurrent,
         enabled: exists,
-      };
-    });
+      });
+
+      const kids = childrenOf.get(id) || [];
+      for (let k = 0; k < kids.length; k++) {
+        const last = k === kids.length - 1;
+        const branch = last ? "\u2514 " : "\u251c ";
+        const indent = isChild ? prefix.replace(/\u251c $/, "\u2502 ").replace(/\u2514 $/, "  ") : "  ";
+        pushNode(kids[k], indent + branch, true);
+      }
+    };
+
+    for (let i = 0; i < roots.length; i++) {
+      if (i > 0 && hasSubagents) {
+        items.push({ kind: "separator" });
+      }
+      pushNode(roots[i], "", false);
+    }
+
     const picked = await Menu.OpenAsync({
       anchorKey: "board.members",
       side: "bottom",
       align: "end",
       label: "Agents on this board",
-      minWidth: 240,
+      minWidth: 260,
       items: items,
     });
     if (picked && picked !== curId) {
@@ -810,8 +887,8 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text(sender.tag, {
           size: 11,
           color: "text-faint",
-          mono: true,
-          noWrap: true,
+          mono: sender.tagMono,
+          truncate: true,
         })
       );
     }
