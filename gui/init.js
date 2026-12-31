@@ -982,137 +982,221 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.row({ gap: 5, align: "center", wrap: true }, chips);
   }
 
-  function renderEntry(view, entries, index) {
+  function renderEntry(view, entries, index, inDm, panelWidth) {
     const entry = entries[index];
     if (!entry) return ui.row({}, []);
     const prev = index > 0 ? entries[index - 1] : null;
-    const grouped = isGroupedWithPrev(prev, entry);
+    const next = index + 1 < entries.length ? entries[index + 1] : null;
+    const prevGrouped = isGroupedWithPrev(prev, entry);
+    const nextGrouped = isGroupedWithPrev(entry, next);
     const sender = senderDisplay(entry);
     const mentions = Array.isArray(entry.mentions) ? entry.mentions : [];
     const time = fmtTime(entry.ts, System);
-    const rowFill = sender.isHuman ? "accent-subtle" : undefined;
+    const isRight =
+      sender.isHuman ||
+      (inDm && !!entry.from_root && entry.from_root === state.rootSessionId);
 
-    if (grouped) {
-      return ui.box(
-        {
-          w: "full",
-          px: 10,
-          py: 4,
-          radius: 8,
-          fill: rowFill,
-          hover: sender.isHuman ? undefined : "surface-hover",
-          hoverGroup: true,
-        },
-        [
-          ui.row({ w: "full", gap: 10, align: "start" }, [
-            ui.box({ w: 22, shrink: false }, []),
-            ui.col({ grow: 1, shrink: true, gap: 3 }, [
-              ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true }),
-            ]),
-            time
-              ? ui.box({ pt: 2, shrink: false }, [
-                  ui.text(time, {
-                    size: 11,
-                    color: "text-faint",
-                    tabular: true,
-                    noWrap: true,
-                    revealOnHover: true,
-                  }),
-                ])
-              : null,
-          ]),
-        ]
-      );
+    const w = typeof panelWidth === "number" && panelWidth > 0 ? panelWidth : 380;
+    const bubbleMaxW = Math.max(160, Math.round(w - (isRight ? 56 : 72)));
+
+    let corners;
+    if (isRight) {
+      corners = [
+        14,
+        prevGrouped ? 6 : 4,
+        nextGrouped ? 6 : 14,
+        14,
+      ];
+    } else {
+      corners = [
+        prevGrouped ? 6 : 4,
+        14,
+        14,
+        nextGrouped ? 6 : 14,
+      ];
     }
+
+    const bubbleFill = sender.isHuman
+      ? "accent-subtle"
+      : isRight
+        ? "surface-2"
+        : "surface-1";
+    const bubbleBorder = sender.isHuman ? "border-base" : "border-weak";
+
+    const bubbleBody = [];
+    if (mentions.length > 0) {
+      bubbleBody.push(renderMentions(view, mentions));
+    }
+    bubbleBody.push(
+      ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true })
+    );
+
+    const bubble = ui.frame(
+      {
+        direction: "col",
+        px: 11,
+        py: 7,
+        gap: 4,
+        fill: bubbleFill,
+        border: bubbleBorder,
+        borderWidth: 1,
+        corners: corners,
+        maxW: bubbleMaxW,
+        minW: 0,
+        shrink: true,
+      },
+      bubbleBody
+    );
+
+    const copyBtn =
+      sender.copyableId && System && typeof System.CopyText === "function"
+        ? ui.box(
+            {
+              w: 18,
+              h: 18,
+              radius: 5,
+              center: true,
+              hover: "surface-2",
+              revealOnHover: true,
+              cursor: "pointer",
+              label: "Copy @session mention",
+              help: "Copy @session mention",
+              onPress: view.Handler(() => copyMention(sender.copyableId)),
+            },
+            [ui.icon("copy", { size: 11, color: "icon-weak" })]
+          )
+        : null;
 
     const canJumpSender = !!(
       sender.copyableId &&
       sender.copyableId !== currentSessionId() &&
       (sessionInfo(sender.copyableId) || findOpenTab(sender.copyableId))
     );
-    const senderNode = ui.text(sender.name, {
-      size: 12,
+    const senderText = ui.text(sender.name, {
+      size: 11,
       weight: "semibold",
       color: sender.isHuman ? "accent" : "text-strong",
       truncate: true,
     });
-    const meta = [
-      canJumpSender
-        ? ui.box(
-            {
-              cursor: "pointer",
-              help: "Open session",
-              onPress: view.Handler(() => openSessionTab(sender.copyableId)),
-            },
-            [senderNode]
-          )
-        : senderNode,
-    ];
-    if (sender.tag) {
-      meta.push(
-        ui.text(sender.tag, {
-          size: 11,
-          color: "text-faint",
-          mono: sender.tagMono,
-          truncate: true,
-        })
-      );
-    }
-    meta.push(ui.spacer({ grow: 1 }));
-    if (sender.copyableId && System && typeof System.CopyText === "function") {
-      const targetId = sender.copyableId;
-      meta.push(
-        ui.box(
+    const senderNode = canJumpSender
+      ? ui.box(
           {
-            w: 20,
-            h: 20,
-            radius: 5,
-            center: true,
-            hover: "surface-2",
-            revealOnHover: true,
             cursor: "pointer",
-            label: "Copy @session mention",
-            help: "Copy @session mention",
-            onPress: view.Handler(() => copyMention(targetId)),
+            help: "Open session",
+            onPress: view.Handler(() => openSessionTab(sender.copyableId)),
           },
-          [ui.icon("copy", { size: 12, color: "icon-weak" })]
+          [senderText]
         )
-      );
-    }
-    if (time) {
-      meta.push(
-        ui.text(time, {
-          size: 11,
-          color: "text-faint",
-          tabular: true,
-          noWrap: true,
-        })
+      : senderText;
+
+    const topPad = prevGrouped ? 0 : index === 0 ? 6 : 8;
+    const bottomPad = nextGrouped ? 1 : 3;
+
+    if (isRight) {
+      const colKids = [];
+      if (!prevGrouped) {
+        const meta = [];
+        if (time) {
+          meta.push(
+            ui.text(time, {
+              size: 10,
+              color: "text-faint",
+              tabular: true,
+              noWrap: true,
+            })
+          );
+        }
+        if (copyBtn) meta.push(copyBtn);
+        meta.push(senderNode);
+        colKids.push(ui.row({ gap: 6, align: "center", px: 2 }, meta));
+      }
+      if (prevGrouped && time) {
+        colKids.push(
+          ui.row({ gap: 6, align: "end", justify: "end" }, [
+            ui.text(time, {
+              size: 10,
+              color: "text-faint",
+              tabular: true,
+              noWrap: true,
+              revealOnHover: true,
+            }),
+            bubble,
+          ])
+        );
+      } else {
+        colKids.push(bubble);
+      }
+      return ui.box(
+        {
+          w: "full",
+          pt: topPad,
+          pb: bottomPad,
+          px: 10,
+          hoverGroup: true,
+        },
+        [
+          ui.row({ w: "full", justify: "end" }, [
+            ui.col({ align: "end", gap: 3, maxW: bubbleMaxW + 40, minW: 0, shrink: true }, colKids),
+          ]),
+        ]
       );
     }
 
-    const content = [ui.row({ w: "full", gap: 6, align: "center" }, meta)];
-    if (mentions.length > 0) {
-      content.push(renderMentions(view, mentions));
+    const colKids = [];
+    if (!prevGrouped) {
+      const meta = [senderNode];
+      if (sender.tag) {
+        meta.push(
+          ui.text(sender.tag, {
+            size: 10,
+            color: "text-faint",
+            mono: sender.tagMono,
+            truncate: true,
+          })
+        );
+      }
+      if (copyBtn) meta.push(copyBtn);
+      if (time) {
+        meta.push(
+          ui.text(time, {
+            size: 10,
+            color: "text-faint",
+            tabular: true,
+            noWrap: true,
+          })
+        );
+      }
+      colKids.push(ui.row({ gap: 6, align: "center", px: 2 }, meta));
     }
-    content.push(
-      ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true })
-    );
+    if (prevGrouped && time) {
+      colKids.push(
+        ui.row({ gap: 6, align: "end" }, [
+          bubble,
+          ui.text(time, {
+            size: 10,
+            color: "text-faint",
+            tabular: true,
+            noWrap: true,
+            revealOnHover: true,
+          }),
+        ])
+      );
+    } else {
+      colKids.push(bubble);
+    }
 
     return ui.box(
       {
         w: "full",
-        pt: index === 0 ? 6 : 8,
-        pb: 6,
+        pt: topPad,
+        pb: bottomPad,
         px: 10,
-        radius: 8,
-        fill: rowFill,
-        hover: sender.isHuman ? undefined : "surface-hover",
         hoverGroup: true,
       },
       [
-        ui.row({ w: "full", gap: 10, align: "start" }, [
-          renderAvatar(sender),
-          ui.col({ grow: 1, shrink: true, gap: 4 }, content),
+        ui.row({ w: "full", gap: 8, align: "start" }, [
+          prevGrouped ? ui.box({ w: 22, shrink: false }, []) : renderAvatar(sender),
+          ui.col({ grow: 1, shrink: true, minW: 0, align: "start", gap: 3 }, colKids),
         ]),
       ]
     );
@@ -1375,7 +1459,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function renderPanel(view, live, cv) {
+  function renderPanel(view, live, cv, panelWidth, widthBucket) {
     const sid = currentSessionId();
     const inDm = state.view === "dm";
     const entries = inDm ? state.dmEntries : state.boardEntries;
@@ -1435,15 +1519,15 @@ module.exports = plugin.defineWindow((ctx) => {
         w: "full",
         grow: 1,
         count: entries.length,
-        estimatedRowHeight: 68,
-        version: cv,
+        estimatedRowHeight: 74,
+        version: cv + ":" + widthBucket,
         rowKey: (i) => String(entries[i] && entries[i].id != null ? entries[i].id : i),
-        renderRow: (i) => renderEntry(view, entries, i),
+        renderRow: (i) => renderEntry(view, entries, i, inDm, panelWidth),
         gap: 2,
         scrollToIndex: scrollIdx,
       });
     }
-    sections.push(ui.col({ grow: 1, w: "full", px: 6, py: 4 }, [body]));
+    sections.push(ui.col({ grow: 1, w: "full", px: 4, py: 4 }, [body]));
 
     const submit = view.Handler(() => {
       runAsync(send);
@@ -1562,8 +1646,14 @@ module.exports = plugin.defineWindow((ctx) => {
         state.lastDirectory = directory;
         runAsync(fetchAll);
       }
-      const version = (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev;
-      return view.Memo("board", version, () => renderPanel(view, live, cv));
+      const panelWidth =
+        props && typeof props.width === "number" && props.width > 0 ? props.width : 380;
+      const widthBucket = Math.round(panelWidth / 24);
+      const version =
+        (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev + ":" + widthBucket;
+      return view.Memo("board", version, () =>
+        renderPanel(view, live, cv, panelWidth, widthBucket)
+      );
     },
   });
 
