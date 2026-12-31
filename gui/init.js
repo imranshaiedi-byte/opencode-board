@@ -1230,7 +1230,7 @@ module.exports = plugin.defineWindow((ctx) => {
             },
             [
               ui.row({ gap: 5, align: "center" }, [
-                ui.icon("share", { size: 12, color: "accent" }),
+                ui.icon("comment", { size: 12, color: "icon-weak" }),
                 ui.text(peerLabel(activePeer), {
                   size: 12,
                   weight: "medium",
@@ -1256,19 +1256,19 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.row(
       { w: "full", px: 12, py: 6, gap: 6, align: "center" },
       [
-        ui.col({ grow: 1, shrink: true }, [
-          ui.select({
-            key: "board.dm-peer",
-            value: activePeer,
-            placeholder: "Select conversation",
-            options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
-            disabled: !sid || !live,
-            onChange: view.Handler((e) => {
-              const v = e && e.value;
-              if (typeof v === "string" && v) selectPeer(v);
-            }),
+        ui.select({
+          key: "board.dm-peer",
+          value: activePeer,
+          placeholder: "Select conversation",
+          options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
+          disabled: !sid || !live,
+          w: 240,
+          onChange: view.Handler((e) => {
+            const v = e && e.value;
+            if (typeof v === "string" && v) selectPeer(v);
           }),
-        ]),
+        }),
+        ui.spacer({ grow: 1 }),
         ui.iconButton({
           icon: "arrow-up-right",
           variant: "ghost",
@@ -1417,7 +1417,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const peer = state.selectedPeer;
     if (isDm) {
       return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-        emptyTile("share"),
+        emptyTile("comment"),
         ui.text(peer ? "No messages yet" : "No conversations", {
           size: 13,
           weight: "semibold",
