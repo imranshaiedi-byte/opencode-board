@@ -96,9 +96,10 @@ Rules:
 
 ### 3. Launch waves in parallel
 
-Launch all ready subagents **in one turn** using the available subagent/task
-mechanism (available agents may include `@deepseek`, `@muse-ember`, `@kimi`;
-check the session's subagent tools). Start new waves as dependencies clear.
+Launch all ready subagents **in one turn** using the subagent/task tool
+available in your OpenCode setup (for example the built-in `general` /
+`explore` agents, or any custom subagents configured there). Start new waves
+as dependencies clear.
 
 Fill in `references/worker-brief.md` for every worker. Each brief must include:
 
