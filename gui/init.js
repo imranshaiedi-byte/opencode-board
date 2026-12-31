@@ -247,7 +247,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ? ui.icon("check", { size: 12, color: "icon-weak" })
           : null;
       kids.push(ui.box({
-        w: "full", px: 8, py: 5, radius: 6,
+        w: "full", minW: 0, px: 8, py: 5, radius: 6,
         hover: r.exists ? "surface-hover" : undefined,
         cursor: r.exists && !r.isCurrent ? "pointer" : undefined,
         onPress: r.exists ? view.Handler(() => {
@@ -255,17 +255,20 @@ module.exports = plugin.defineWindow((ctx) => {
           if (!r.isCurrent) openSessionTab(r.id);
         }) : undefined,
       }, [
-        ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.row({ w: "full", minW: 0, gap: 6, align: "center" }, [
           ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
           ui.text(r.title, {
             size: 12, weight: r.isCurrent ? "medium" : "regular",
-            color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true,
+            color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
           }),
           ui.text(r.detail, { size: 11, color: r.busy ? "accent" : "text-faint", noWrap: true, shrink: false }),
         ]),
       ]));
     }
-    return ui.col({ w: "full", pad: 4, gap: 1 }, kids);
+    return ui.frame({
+      direction: "col", w: 310, maxH: 360, fill: "surface-1", border: "border-base",
+      borderWidth: 1, radius: 10, shadow: "floating", clip: true, pad: 5, gap: 1, scrollY: true,
+    }, kids);
   }
   function isLive() { return !!(Server && typeof Server.IsLive === "function" && Server.IsLive()); }
   function rpcOpts() {
@@ -765,7 +768,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddTitlebarItem({ id: "board-toggle", alwaysInTitlebar: true, show: () => ({ icon: "comment", label: "Board" }), run: () => togglePanel() });
   ctx.AddCommand({ id: "toggle", title: "Board: Toggle panel", bind: "mod+shift+b", slash: { name: "board" }, run: () => togglePanel() });
   if (typeof ctx.AddPopover === "function") {
-    ctx.AddPopover({ id: "swarm-members", width: 290, render: (view) => renderMembersPopover(view) });
+    ctx.AddPopover({ id: "swarm-members", width: 310, render: (view) => renderMembersPopover(view) });
   }
   ctx.AddPanel({
     id: "board", title: "Board", icon: "comment", width: 380,
