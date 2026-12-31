@@ -324,7 +324,7 @@ module.exports = plugin.defineWindow((ctx) => {
       anchorKey: "board.members",
       side: "bottom",
       align: "end",
-      label: "Sessions on this board",
+      label: "Agents on this board",
       minWidth: 240,
       items: items,
     });
@@ -918,11 +918,11 @@ module.exports = plugin.defineWindow((ctx) => {
       left.push(
         ui.button({
           key: "board.members",
-          text: participants.length + " sessions",
+          text: participants.length + " agents",
           variant: "ghost-muted",
           size: "small",
           menuTrigger: true,
-          help: "View and jump to sessions & subagents on this board",
+          help: "View and jump to agents on this board",
           onPress: view.Handler(() => {
             runAsync(() => openMembersMenu(participants));
           }),
