@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import plugin from "../src/index.js";
-import { _resetCache, roomFilePath, shortSession } from "../src/store.js";
+import { _resetCache, boardFilePath, shortSession } from "../src/store.js";
 
 async function setup(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-board-"));
@@ -23,14 +23,19 @@ async function setup(t) {
     disposed: [],
     sessions: new Map(),
   };
-  for (const [id, parentID] of [
-    ["ses_A"],
-    ["ses_A_child", "ses_A"],
-    ["ses_B"],
-    ["ses_B_child", "ses_B"],
-    ["ses_C"],
+
+  for (const [id, parentID, title] of [
+    ["ses_A", null, "Alpha Main"],
+    ["ses_A_child", "ses_A", "Alpha Child"],
+    ["ses_B", null, "Beta Main"],
+    ["ses_B_child", "ses_B", "Beta Child"],
+    ["ses_C", null, "Gamma"],
+    ["ses_notitle", null, null],
   ]) {
-    state.sessions.set(id, parentID ? { id, parentID } : { id });
+    const info = { id };
+    if (parentID) info.parentID = parentID;
+    if (title) info.title = title;
+    state.sessions.set(id, info);
   }
 
   const location = {
@@ -118,10 +123,15 @@ async function setup(t) {
     state.tools.get("board_read").execute(input, { sessionID });
   const clear = (input = {}, sessionID = "ses_A") =>
     state.tools.get("board_clear").execute(input, { sessionID });
-  const rpcList = (input = {}) => state.rpc.handlers.list_rooms(input);
-  const rpcRead = (input = {}) => state.rpc.handlers.read(input);
-  const rpcPost = (input = {}) => state.rpc.handlers.post(input);
-  const rpcClear = (input = {}) => state.rpc.handlers.clear(input);
+  const send = (input, sessionID = "ses_A") =>
+    state.tools.get("session_send").execute(input, { sessionID });
+  const rpcRead = (input = {}) => state.rpc.handlers.board_read(input);
+  const rpcPost = (input = {}) => state.rpc.handlers.board_post(input);
+  const rpcClear = (input = {}) => state.rpc.handlers.board_clear(input);
+  const rpcDmList = (input = {}) => state.rpc.handlers.dm_list(input);
+  const rpcDmRead = (input = {}) => state.rpc.handlers.dm_read(input);
+  const rpcDmSend = (input = {}) => state.rpc.handlers.dm_send(input);
+  const rpcDmClear = (input = {}) => state.rpc.handlers.dm_clear(input);
   const after = (event) => state.toolHooks.get("execute.after")(event);
 
   return {
@@ -132,10 +142,14 @@ async function setup(t) {
     post,
     read,
     clear,
-    rpcList,
+    send,
     rpcRead,
     rpcPost,
     rpcClear,
+    rpcDmList,
+    rpcDmRead,
+    rpcDmSend,
+    rpcDmClear,
     after,
   };
 }
@@ -143,23 +157,27 @@ async function setup(t) {
 test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) => {
   const h = await setup(t);
 
-  assert.deepEqual([...h.state.tools.keys()].sort(), ["board_clear", "board_post", "board_read"]);
+  assert.deepEqual([...h.state.tools.keys()].sort(), [
+    "board_clear",
+    "board_post",
+    "board_read",
+    "session_send",
+  ]);
   assert.equal(h.state.rpc.def.id, "board");
-  assert.deepEqual(Object.keys(h.state.rpc.handlers).sort(), ["clear", "list_rooms", "post", "read"]);
+  assert.deepEqual(Object.keys(h.state.rpc.handlers).sort(), [
+    "board_clear",
+    "board_post",
+    "board_read",
+    "dm_clear",
+    "dm_list",
+    "dm_read",
+    "dm_send",
+  ]);
 
-  const posted = await h.post({ text: "hello" }, "ses_A");
-  assert.equal(posted.content, "Posted #1 to ses_A");
-
-  const rooms = await h.rpcList({ session_id: "ses_A" });
-  assert.equal(rooms.root_session_id, "ses_A");
-  assert.equal(rooms.default_room, "ses_A");
-  assert.equal(rooms.recommended_room, "ses_A");
-  assert.equal(rooms.rooms.length, 1);
-  assert.equal(rooms.rooms[0].id, "ses_A");
-  assert.equal(rooms.rooms[0].own, true);
-  assert.equal(rooms.rooms[0].count, 1);
-  assert.equal(rooms.rooms[0].last_id, 1);
-  assert.deepEqual(rooms.rooms[0].members, ["ses_A"]);
+  const sendSchema = h.state.tools.get("session_send").input;
+  assert.deepEqual(sendSchema.required, ["to", "text"]);
+  assert.equal(sendSchema.additionalProperties, false);
+  assert.equal(h.state.tools.get("board_post").input.additionalProperties, false);
 
   const ctxHook = h.state.sessionHooks.get("context");
   assert.equal(typeof ctxHook, "function");
@@ -167,298 +185,148 @@ test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) =>
   ctxHook({ system });
   assert.equal(system.length, 1);
   assert.equal(system[0].type, "text");
-  assert.match(system[0].text, /Shared Board/);
-  assert.match(system[0].text, /private board/);
+  assert.match(system[0].text, /Swarm Board/);
+  assert.match(system[0].text, /session_send/);
+  assert.match(system[0].text, /Never reply to pure acknowledgments/);
 
   assert.equal(typeof h.state.toolHooks.get("execute.after"), "function");
 
-  assert.equal(typeof h.cleanup, "function");
+  const first = await h.post({ text: "hello" }, "ses_A");
+  assert.equal(first.content, "Posted #1");
+
   await h.cleanup();
-  assert.deepEqual(
-    h.state.disposed.sort(),
-    ["rpc", "session-hook:context", "tool-hook:execute.after", "tools"],
-  );
+  assert.deepEqual(h.state.disposed.sort(), [
+    "rpc",
+    "session-hook:context",
+    "tool-hook:execute.after",
+    "tools",
+  ]);
 });
 
-test("session trees share a private board while separate roots stay isolated", async (t) => {
+test("session tree shares one board while separate roots stay isolated", async (t) => {
   const h = await setup(t);
 
-  assert.equal((await h.post({ text: "a-root" }, "ses_A")).content, "Posted #1 to ses_A");
-  assert.equal(
-    (await h.post({ text: "a-child" }, "ses_A_child")).content,
-    "Posted #2 to ses_A",
-  );
+  assert.equal((await h.post({ text: "a-root" }, "ses_A")).content, "Posted #1");
+  assert.equal((await h.post({ text: "a-child" }, "ses_A_child")).content, "Posted #2");
 
   const aRead = await h.read({}, "ses_A");
-  assert.equal(aRead.content.split("\n")[0], "[board:ses_A last_id=2 showing=2/2]");
+  assert.equal(aRead.content.split("\n")[0], "[board last_id=2 showing=2/2]");
   assert.ok(aRead.content.includes("a-root"));
   assert.ok(aRead.content.includes("a-child"));
 
   const aChildRead = await h.read({}, "ses_A_child");
-  assert.equal(aChildRead.content.split("\n")[0], "[board:ses_A last_id=2 showing=2/2]");
+  assert.equal(aChildRead.content.split("\n")[0], "[board last_id=2 showing=2/2]");
 
-  const bEmpty = await h.read({}, "ses_B");
-  assert.equal(bEmpty.content, "[board:ses_B last_id=0 showing=0/0]\n(no entries)");
-
-  assert.equal((await h.post({ text: "b-root" }, "ses_B")).content, "Posted #1 to ses_B");
-  assert.equal(
-    (await h.post({ text: "b-child" }, "ses_B_child")).content,
-    "Posted #2 to ses_B",
+  const a = await h.rpcRead({ session_id: "ses_A_child" });
+  assert.equal(a.root_session_id, "ses_A");
+  assert.equal(a.total, 2);
+  assert.equal(a.last_id, 2);
+  assert.deepEqual(
+    a.entries.map((e) => e.text),
+    ["a-root", "a-child"],
   );
 
-  const aFinal = await h.rpcRead({ session_id: "ses_A" });
-  assert.equal(aFinal.room, "ses_A");
-  assert.equal(aFinal.total, 2);
-  assert.deepEqual(aFinal.entries.map((e) => e.text), ["a-root", "a-child"]);
+  const bEmpty = await h.rpcRead({ session_id: "ses_B" });
+  assert.equal(bEmpty.total, 0);
+  assert.equal(bEmpty.last_id, 0);
+  assert.deepEqual(bEmpty.entries, []);
 
-  const bFinal = await h.rpcRead({ session_id: "ses_B_child" });
-  assert.equal(bFinal.room, "ses_B");
-  assert.equal(bFinal.total, 2);
-  assert.deepEqual(bFinal.entries.map((e) => e.text), ["b-root", "b-child"]);
+  const bEmptyRead = await h.read({}, "ses_B");
+  assert.equal(bEmptyRead.content.split("\n")[0], "[board last_id=0 showing=0/0]");
 
-  const aRooms = await h.rpcList({ session_id: "ses_A_child" });
-  assert.equal(aRooms.root_session_id, "ses_A");
-  assert.equal(aRooms.default_room, "ses_A");
-  assert.equal(aRooms.recommended_room, "ses_A");
-  assert.deepEqual(aRooms.rooms.map((r) => r.id), ["ses_A"]);
+  assert.equal((await h.post({ text: "b-root" }, "ses_B")).content, "Posted #1");
+  assert.equal((await h.post({ text: "b-child" }, "ses_B_child")).content, "Posted #2");
 
-  const bRooms = await h.rpcList({ session_id: "ses_B" });
-  assert.equal(bRooms.root_session_id, "ses_B");
-  assert.equal(bRooms.default_room, "ses_B");
-  assert.equal(bRooms.recommended_room, "ses_B");
-  assert.deepEqual(bRooms.rooms.map((r) => r.id), ["ses_B"]);
+  const b = await h.rpcRead({ session_id: "ses_B" });
+  assert.equal(b.total, 2);
+  assert.deepEqual(
+    b.entries.map((e) => e.text),
+    ["b-root", "b-child"],
+  );
+  assert.deepEqual(
+    b.entries.map((e) => e.id),
+    [1, 2],
+  );
+
+  const aStill = await h.rpcRead({ session_id: "ses_A" });
+  assert.equal(aStill.total, 2);
+  assert.deepEqual(
+    aStill.entries.map((e) => e.text),
+    ["a-root", "a-child"],
+  );
 });
 
-test("outsiders are denied existing boards and can create a locked custom board", async (t) => {
-  const h = await setup(t);
-  await h.post({ text: "private to a" }, "ses_A");
-
-  await assert.rejects(() => h.read({ room: "ses_A" }, "ses_C"), /Board not found/);
-  await assert.rejects(
-    () => h.post({ room: "ses_A", text: "sneak" }, "ses_C"),
-    /Board not found/,
-  );
-  await assert.rejects(() => h.clear({ room: "ses_A" }, "ses_C"), /Board not found/);
-  await assert.rejects(
-    () => h.rpcRead({ session_id: "ses_C", room: "ses_A" }),
-    /Board not found/,
-  );
-  await assert.rejects(
-    () => h.rpcPost({ session_id: "ses_C", room: "ses_A", text: "sneak" }),
-    /Board not found/,
-  );
-  await assert.rejects(
-    () => h.rpcClear({ session_id: "ses_C", room: "ses_A" }),
-    /Board not found/,
-  );
-  await assert.rejects(() => h.rpcRead({}), /No active session/);
-
-  const cRooms = await h.rpcList({ session_id: "ses_C" });
-  assert.equal(cRooms.root_session_id, "ses_C");
-  assert.ok(!cRooms.rooms.some((r) => r.id === "ses_A"));
-
-  const created = await h.post({ room: "ops-room", text: "c owns this" }, "ses_C");
-  assert.equal(created.content, "Posted #1 to ops-room");
-  await assert.rejects(() => h.read({ room: "ops-room" }, "ses_A"), /Board not found/);
-  await assert.rejects(
-    () => h.post({ room: "ops-room", text: "not allowed" }, "ses_A"),
-    /Board not found/,
-  );
-
-  const ownRead = await h.read({ room: "ops-room" }, "ses_C");
-  assert.equal(ownRead.content.split("\n")[0], "[board:ops-room last_id=1 showing=1/1]");
-  assert.ok(ownRead.content.includes("c owns this"));
-});
-
-test("mentions invite a session tree, wake it with an explicit room, and emit posted members", async (t) => {
+test("board_post stamps from strictly from toolContext.sessionID and emits board_posted", async (t) => {
   const h = await setup(t);
 
-  const posted = await h.post(
-    {
-      text: "please check schema",
-      label: "alpha",
-      mentions: ["@session:ses_B"],
-      notify: true,
-    },
-    "ses_A",
+  const res = await h.post(
+    { text: "from child", label: "backend", from: "spoofed" },
+    "ses_A_child",
   );
-  assert.equal(posted.content, "Posted #1 to ses_A, invited: ses_B, nudged: ses_B");
-  assert.deepEqual(h.state.prompts, [
-    {
-      sessionID: "ses_B",
-      text: `[board #1] from alpha — call board_read(since_id: 0, room: "ses_A")`,
-      delivery: "queue",
-    },
-  ]);
+  assert.equal(res.content, "Posted #1");
 
-  const postedEvent = h.state.events.find((e) => e.name === "posted");
-  assert.ok(postedEvent);
-  assert.equal(postedEvent.data.room, "ses_A");
-  assert.equal(postedEvent.data.entry.id, 1);
-  assert.deepEqual(postedEvent.data.entry.mentions, ["ses_B"]);
-  assert.deepEqual(postedEvent.data.members, ["ses_A", "ses_B"]);
-
-  h.state.prompts.length = 0;
-
-  const bRead = await h.read({ room: "ses_A" }, "ses_B");
-  assert.equal(bRead.content.split("\n")[0], "[board:ses_A last_id=1 showing=1/1]");
-  assert.ok(bRead.content.includes("please check schema"));
-
-  const bChildRead = await h.read({ room: "ses_A" }, "ses_B_child");
-  assert.equal(bChildRead.content.split("\n")[0], "[board:ses_A last_id=1 showing=1/1]");
-
-  assert.equal(
-    (await h.post({ room: "ses_A", text: "on it" }, "ses_B")).content,
-    "Posted #2 to ses_A",
-  );
-  assert.equal(
-    (await h.post({ room: "ses_A", text: "from child" }, "ses_B_child")).content,
-    "Posted #3 to ses_A",
-  );
-
-  const sharedRead = await h.rpcRead({ session_id: "ses_B", room: "ses_A" });
-  assert.equal(sharedRead.room, "ses_A");
-  assert.equal(sharedRead.total, 3);
-  assert.equal(sharedRead.last_id, 3);
-  assert.deepEqual(sharedRead.members, ["ses_A", "ses_B"]);
-  assert.deepEqual(sharedRead.entries.map((e) => e.from), ["ses_A", "ses_B", "ses_B_child"]);
-
-  const bRooms = await h.rpcList({ session_id: "ses_B" });
-  assert.equal(bRooms.root_session_id, "ses_B");
-  assert.equal(bRooms.default_room, "ses_B");
-  assert.equal(bRooms.recommended_room, "ses_A");
-  const own = bRooms.rooms.find((r) => r.id === "ses_B");
-  const shared = bRooms.rooms.find((r) => r.id === "ses_A");
-  assert.ok(own);
-  assert.equal(own.own, true);
-  assert.ok(shared);
-  assert.equal(shared.own, false);
-  assert.equal(shared.count, 3);
-  assert.equal(shared.last_id, 3);
-  assert.deepEqual(shared.members, ["ses_A", "ses_B"]);
-
-  const childRooms = await h.rpcList({ session_id: "ses_B_child" });
-  assert.equal(childRooms.root_session_id, "ses_B");
-  assert.equal(childRooms.recommended_room, "ses_A");
-
-  await assert.rejects(() => h.read({ room: "ses_A" }, "ses_C"), /Board not found/);
-  await assert.rejects(
-    () => h.post({ room: "ses_A", text: "sneak" }, "ses_C"),
-    /Board not found/,
-  );
-  const cRooms = await h.rpcList({ session_id: "ses_C" });
-  assert.ok(!cRooms.rooms.some((r) => r.id === "ses_A"));
-});
-
-test("board_post auto-parses text mentions quietly, dedups, and skips self wakeups", async (t) => {
-  const h = await setup(t);
-
-  const quiet = await h.post({ text: "cc @session:ses_B on this" }, "ses_A");
-  assert.equal(quiet.content, "Posted #1 to ses_A, invited: ses_B");
-  assert.equal(h.state.prompts.length, 0);
+  const events = h.state.events.filter((e) => e.name === "board_posted");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].data.root_session_id, "ses_A");
+  assert.equal(events[0].data.entry.id, 1);
+  assert.equal(events[0].data.entry.from, "ses_A_child");
+  assert.equal(events[0].data.entry.label, "backend");
+  assert.equal(events[0].data.entry.text, "from child");
 
   const { entries } = await h.rpcRead({ session_id: "ses_A" });
-  assert.deepEqual(entries[0].mentions, ["ses_B"]);
-
-  const notified = await h.post(
-    {
-      text: "ping @ses_B",
-      mentions: ["@session:ses_B", "@ses_A", "ses_B"],
-      notify: true,
-    },
-    "ses_A",
-  );
-  assert.equal(notified.content, "Posted #2 to ses_A, nudged: ses_B");
-  assert.deepEqual(h.state.prompts, [
-    {
-      sessionID: "ses_B",
-      text: `[board #2] from ${shortSession("ses_A")} — call board_read(since_id: 1, room: "ses_A")`,
-      delivery: "queue",
-    },
-  ]);
+  assert.equal(entries[0].from, "ses_A_child");
 });
 
-test("human RPC post parses @session mentions, invites, steers, and emits posted", async (t) => {
+test("execute.after notifies once per peer post, skips self/codemode/stale history, resets on read/clear, and isolates trees", async (t) => {
   const h = await setup(t);
 
-  const res = await h.rpcPost({
-    session_id: "ses_A",
-    text: "hi @session:ses_B and @ses_C please check",
-    mentions: ["@session:ses_B"],
+  await h.post({ text: "ancient" }, "ses_A");
+  const file = boardFilePath("ses_A");
+  const lines = fs.readFileSync(file, "utf8").trim().split(/\r?\n/);
+  const idx = lines.findIndex((line) => {
+    const parsed = JSON.parse(line);
+    return parsed.id === 1 && parsed.text === "ancient";
   });
+  assert.ok(idx >= 0);
+  const stale = JSON.parse(lines[idx]);
+  stale.ts = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  lines[idx] = JSON.stringify(stale);
+  fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
+  _resetCache();
 
-  assert.equal(res.room, "ses_A");
-  assert.equal(res.entry.from, "human");
-  assert.equal(res.entry.label, "you");
-  assert.deepEqual(res.entry.mentions, ["ses_B", "ses_C"]);
-  assert.deepEqual(res.members, ["ses_A", "ses_B", "ses_C"]);
-  assert.deepEqual(res.notified, ["ses_B", "ses_C"]);
-  assert.deepEqual(res.notify_errors, []);
+  await h.post({ text: "fresh" }, "ses_A_child");
 
-  const nudge = `[board #1] from you — call board_read(since_id: 0, room: "ses_A")`;
-  assert.deepEqual(h.state.prompts, [
-    { sessionID: "ses_B", text: nudge, delivery: "steer" },
-    { sessionID: "ses_C", text: nudge, delivery: "steer" },
-  ]);
-  assert.deepEqual(h.state.events, [
-    {
-      name: "posted",
-      data: { room: "ses_A", entry: res.entry, members: ["ses_A", "ses_B", "ses_C"] },
-    },
-  ]);
-
-  h.state.prompts.length = 0;
-  const quiet = await h.rpcPost({
-    session_id: "ses_A",
-    text: "quiet @session:ses_B",
-    notify: false,
-  });
-  assert.deepEqual(quiet.notified, []);
-  assert.equal(h.state.prompts.length, 0);
-
-  const cRead = await h.read({ room: "ses_A" }, "ses_C");
-  assert.equal(cRead.content.split("\n")[0], "[board:ses_A last_id=2 showing=2/2]");
-});
-
-test("passive execute.after notifies shared-board members once, clears on read, ignores outsiders", async (t) => {
-  const h = await setup(t);
-
-  await h.post(
-    { text: "join board A", mentions: ["@session:ses_B"], notify: true },
-    "ses_A",
-  );
-  h.state.prompts.length = 0;
-
-  // Bob reads once so his cursor sits at #1.
-  const initialRead = await h.read({ room: "ses_A" }, "ses_B");
-  assert.equal(initialRead.content.split("\n")[0], "[board:ses_A last_id=1 showing=1/1]");
-
-  await h.post({ text: "schema changed" }, "ses_A");
-
-  const skippedEvents = [
+  const skipped = [
     {
       status: "completed",
       codemode: true,
-      sessionID: "ses_B",
+      sessionID: "ses_A",
       tool: "read",
       result: { content: "code" },
     },
     {
       status: "error",
       codemode: false,
-      sessionID: "ses_B",
+      sessionID: "ses_A",
       tool: "read",
       result: { content: "failed" },
     },
     {
       status: "completed",
       codemode: false,
-      sessionID: "ses_B",
+      sessionID: "ses_A",
       tool: "board_read",
       result: { content: "board" },
     },
+    {
+      status: "completed",
+      codemode: false,
+      sessionID: "ses_A",
+      tool: "session_send",
+      result: { content: "dm" },
+    },
   ];
-  for (const ev of skippedEvents) {
+  for (const ev of skipped) {
     const before = ev.result.content;
     await h.after(ev);
     assert.equal(ev.result.content, before);
@@ -467,149 +335,330 @@ test("passive execute.after notifies shared-board members once, clears on read, 
   const ev1 = {
     status: "completed",
     codemode: false,
-    sessionID: "ses_B",
+    sessionID: "ses_A",
     tool: "read",
     result: { content: "file" },
   };
   await h.after(ev1);
-  assert.equal(
-    ev1.result.content,
-    `file\n\n[board:ses_A: 1 new — call board_read(since_id: 1, room: "ses_A")]`,
-  );
+  assert.equal(ev1.result.content, "file\n\n[board: 1 new — call board_read(since_id: 1)]");
 
   const ev2 = {
     status: "completed",
     codemode: false,
-    sessionID: "ses_B",
+    sessionID: "ses_A",
     tool: "grep",
     result: { content: "hits" },
   };
   await h.after(ev2);
   assert.equal(ev2.result.content, "hits");
 
-  await h.read({ since_id: 1, room: "ses_A" }, "ses_B");
+  await h.post({ text: "self note" }, "ses_A");
+  const evSelf = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "grep",
+    result: { content: "self" },
+  };
+  await h.after(evSelf);
+  assert.equal(evSelf.result.content, "self");
+
+  const readRes = await h.read({ since_id: 1 }, "ses_A");
+  assert.equal(readRes.content.split("\n")[0], "[board last_id=3 showing=2/2]");
 
   const ev3 = {
     status: "completed",
     codemode: false,
-    sessionID: "ses_B",
+    sessionID: "ses_A",
     tool: "shell",
     result: { content: "after-read" },
   };
   await h.after(ev3);
   assert.equal(ev3.result.content, "after-read");
 
-  await h.post({ text: "schema updated again" }, "ses_A");
+  await h.post({ text: "peer update" }, "ses_A_child");
   const ev4 = {
     status: "completed",
     codemode: false,
-    sessionID: "ses_B",
+    sessionID: "ses_A",
     tool: "shell",
     result: { content: "done" },
   };
   await h.after(ev4);
-  assert.equal(
-    ev4.result.content,
-    `done\n\n[board:ses_A: 1 new — call board_read(since_id: 2, room: "ses_A")]`,
-  );
+  assert.equal(ev4.result.content, "done\n\n[board: 1 new — call board_read(since_id: 3)]");
 
-  const evC = {
-    status: "completed",
-    codemode: false,
-    sessionID: "ses_C",
-    tool: "read",
-    result: { content: "outsider" },
-  };
-  await h.after(evC);
-  assert.equal(evC.result.content, "outsider");
-
-  // A subagent's post on the tree's own board yields the compact own-board notice.
-  await h.post({ text: "child update" }, "ses_A_child");
+  // Another tree's posts never surface on A's board.
+  await h.post({ text: "b-only" }, "ses_B");
   const evA = {
     status: "completed",
     codemode: false,
     sessionID: "ses_A",
     tool: "read",
-    result: { content: "root" },
+    result: { content: "a" },
   };
   await h.after(evA);
-  assert.equal(evA.result.content, `root\n\n[board: 1 new — call board_read(since_id: 0)]`);
-});
+  assert.equal(evA.result.content, "a");
 
-test("passive execute.after seeds stale history on first sight", async (t) => {
-  const h = await setup(t);
-
-  await h.post({ text: "ancient" }, "ses_A");
-  const file = roomFilePath("ses_A");
-  const lines = fs.readFileSync(file, "utf8").trim().split(/\r?\n/);
-  const entryIndex = lines.findIndex((line) => {
-    const parsed = JSON.parse(line);
-    return parsed._meta !== "members" && parsed.id === 1;
-  });
-  const staleEntry = JSON.parse(lines[entryIndex]);
-  staleEntry.ts = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  lines[entryIndex] = JSON.stringify(staleEntry);
-  fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
-  _resetCache();
-
-  const quietInvite = await h.post(
-    { text: "fresh", mentions: ["@session:ses_B"], notify: false },
-    "ses_A",
-  );
-  assert.equal(quietInvite.content, "Posted #2 to ses_A, invited: ses_B");
-  assert.equal(h.state.prompts.length, 0);
-
-  const ev = {
+  await h.post({ text: "b-child" }, "ses_B_child");
+  const evB = {
     status: "completed",
     codemode: false,
     sessionID: "ses_B",
     tool: "read",
-    result: { content: "file" },
+    result: { content: "b" },
   };
-  await h.after(ev);
-  assert.equal(
-    ev.result.content,
-    `file\n\n[board:ses_A: 1 new — call board_read(since_id: 1, room: "ses_A")]`,
-  );
+  await h.after(evB);
+  assert.equal(evB.result.content, "b\n\n[board: 1 new — call board_read(since_id: 0)]");
+
+  await h.read({ since_id: 3 }, "ses_A");
+  await h.post({ text: "array update" }, "ses_A_child");
+  const ev5 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: [{ type: "text", text: "existing" }] },
+  };
+  await h.after(ev5);
+  assert.deepEqual(ev5.result.content, [
+    { type: "text", text: "existing" },
+    { type: "text", text: "\n[board: 1 new — call board_read(since_id: 4)]" },
+  ]);
+
+  // Clearing resets cursors so new ids after the reset still notify.
+  await h.clear({}, "ses_A");
+  await h.post({ text: "after reset" }, "ses_A_child");
+  const ev6 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "reset" },
+  };
+  await h.after(ev6);
+  assert.equal(ev6.result.content, "reset\n\n[board: 1 new — call board_read(since_id: 0)]");
 });
 
-test("failing wakeup targets do not fail the post", async (t) => {
+test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and prompts the target", async (t) => {
   const h = await setup(t);
-  h.state.sessions.set("ses_ok", { id: "ses_ok" });
-  h.state.fail.set("ses_gone", "session closed");
 
-  const res = await h.post(
-    { text: "ping", mentions: ["ses_gone", "ses_ok"], notify: true },
-    "ses_A",
+  const sent = await h.send({ to: "@session:ses_B_child", text: "ping from A" }, "ses_A_child");
+  assert.equal(sent.content, "Sent DM #1 to ses_B_child");
+  assert.deepEqual(h.state.prompts, [
+    {
+      sessionID: "ses_B_child",
+      text: "[DM from Alpha Main (@session:ses_A_child)]: ping from A",
+      delivery: "queue",
+    },
+  ]);
+
+  const dmEvent = h.state.events.find((e) => e.name === "dm_posted");
+  assert.ok(dmEvent);
+  assert.equal(dmEvent.data.from_root, "ses_A");
+  assert.equal(dmEvent.data.to_root, "ses_B");
+  assert.equal(dmEvent.data.entry.id, 1);
+  assert.equal(dmEvent.data.entry.from, "ses_A_child");
+  assert.equal(dmEvent.data.entry.from_root, "ses_A");
+  assert.equal(dmEvent.data.entry.to, "ses_B_child");
+  assert.equal(dmEvent.data.entry.to_root, "ses_B");
+
+  const threads = await h.rpcDmList({ session_id: "ses_A" });
+  assert.equal(threads.root_session_id, "ses_A");
+  assert.equal(threads.threads.length, 1);
+  assert.equal(threads.threads[0].peer, "ses_B");
+  assert.equal(threads.threads[0].count, 1);
+  assert.equal(threads.threads[0].last_id, 1);
+  assert.equal(threads.threads[0].last_text, "ping from A");
+
+  const dmRead = await h.rpcDmRead({ session_id: "ses_A", peer: "ses_B" });
+  assert.equal(dmRead.total, 1);
+  assert.equal(dmRead.last_id, 1);
+  assert.deepEqual(
+    dmRead.entries.map((e) => e.text),
+    ["ping from A"],
   );
-  assert.match(res.content, /^Posted #1 to ses_A/);
-  assert.ok(res.content.includes("nudged: ses_ok"));
-  assert.ok(res.content.includes("notify_errors: ses_gone: session closed"));
-  assert.equal(h.state.prompts.length, 2);
 
-  const { entries, total } = await h.rpcRead({ session_id: "ses_A" });
-  assert.equal(total, 1);
-  assert.equal(entries[0].text, "ping");
-  assert.deepEqual(entries[0].mentions, ["ses_gone", "ses_ok"]);
+  h.state.prompts.length = 0;
+  const steer = await h.send({ to: "ses_B", text: "urgent", steer: true }, "ses_A");
+  assert.equal(steer.content, "Sent DM #2 to ses_B");
+  assert.deepEqual(h.state.prompts, [
+    {
+      sessionID: "ses_B",
+      text: "[DM from Alpha Main (@session:ses_A)]: urgent",
+      delivery: "steer",
+    },
+  ]);
+
+  h.state.prompts.length = 0;
+  const eventsBefore = h.state.events.length;
+  await assert.rejects(
+    () => h.send({ to: "ses_A_child", text: "self" }, "ses_A_child"),
+    /Cannot send a DM to yourself/,
+  );
+  await assert.rejects(
+    () => h.send({ to: "@session:ses_A_child", text: "self" }, "ses_A_child"),
+    /Cannot send a DM to yourself/,
+  );
+  await assert.rejects(
+    () => h.send({ to: "ses_A_child", text: "same tree" }, "ses_A"),
+    /own session tree; use board_post instead/,
+  );
+  await assert.rejects(
+    () => h.send({ to: "ses_A", text: "same tree" }, "ses_A_child"),
+    /own session tree; use board_post instead/,
+  );
+  await assert.rejects(
+    () => h.send({ to: "", text: "no target" }, "ses_A"),
+    /Target session ID is required/,
+  );
+  await assert.rejects(() => h.send({ to: "ses_B", text: "no caller" }, ""), /No active session/);
+  assert.equal(h.state.prompts.length, 0);
+  assert.equal(h.state.events.length, eventsBefore);
+
+  h.state.fail.set("ses_B", "session closed");
+  const failed = await h.send({ to: "ses_B", text: "still logged" }, "ses_A");
+  assert.equal(failed.content, "Logged DM #3 to ses_B, delivery failed: session closed");
+  h.state.fail.delete("ses_B");
+  const afterFail = await h.rpcDmRead({ session_id: "ses_B", peer: "ses_A" });
+  assert.equal(afterFail.total, 3);
+  assert.equal(afterFail.entries[2].text, "still logged");
+
+  h.state.fail.set("ses_gone", "session not found");
+  const gone = await h.send({ to: "ses_gone", text: "to gone" }, "ses_A");
+  assert.equal(gone.content, "Logged DM #1 to ses_gone, delivery failed: session not found");
+  h.state.fail.delete("ses_gone");
+  const goneRead = await h.rpcDmRead({ session_id: "ses_A", peer: "ses_gone" });
+  assert.equal(goneRead.total, 1);
+  assert.equal(goneRead.entries[0].text, "to gone");
+
+  h.state.prompts.length = 0;
+  await h.send({ to: "ses_B", text: "fallback" }, "ses_notitle");
+  assert.deepEqual(h.state.prompts, [
+    {
+      sessionID: "ses_B",
+      text: `[DM from ${shortSession("ses_notitle")} (@session:ses_notitle)]: fallback`,
+      delivery: "queue",
+    },
+  ]);
 });
 
-test("board_clear archives the room, emits cleared, and resets it", async (t) => {
+test("human RPC board and DM handlers work and emit events", async (t) => {
+  const h = await setup(t);
+
+  assert.deepEqual(await h.rpcRead({}), {
+    root_session_id: "",
+    entries: [],
+    total: 0,
+    last_id: 0,
+  });
+  await assert.rejects(() => h.rpcPost({ text: "no session" }), /No active session/);
+
+  const posted = await h.rpcPost({ session_id: "ses_A_child", text: "panel note" });
+  assert.equal(posted.root_session_id, "ses_A");
+  assert.equal(posted.entry.id, 1);
+  assert.equal(posted.entry.from, "human");
+  assert.equal(posted.entry.label, "you");
+  assert.equal(posted.entry.text, "panel note");
+
+  const boardEvent = h.state.events.find((e) => e.name === "board_posted");
+  assert.ok(boardEvent);
+  assert.deepEqual(boardEvent.data, { root_session_id: "ses_A", entry: posted.entry });
+
+  const read = await h.rpcRead({ session_id: "ses_A" });
+  assert.equal(read.total, 1);
+  assert.equal(read.entries[0].from, "human");
+
+  const labelled = await h.rpcPost({ session_id: "ses_A", text: "ops note", label: "ops" });
+  assert.equal(labelled.entry.label, "ops");
+
+  const dm1 = await h.rpcDmSend({ session_id: "ses_A", to: "@session:ses_B", text: "hello B" });
+  assert.equal(dm1.peer, "ses_B");
+  assert.equal(dm1.delivered, true);
+  assert.equal(dm1.error, null);
+  assert.equal(dm1.entry.id, 1);
+  assert.equal(dm1.entry.from, "human");
+  assert.equal(dm1.entry.label, "you");
+  assert.equal(dm1.entry.to, "ses_B");
+  assert.deepEqual(h.state.prompts, [
+    {
+      sessionID: "ses_B",
+      text: "[DM from you (via @session:ses_A)]: hello B",
+      delivery: "steer",
+    },
+  ]);
+
+  const dmEvent = h.state.events.find((e) => e.name === "dm_posted");
+  assert.deepEqual(dmEvent.data, {
+    from_root: "ses_A",
+    to_root: "ses_B",
+    entry: dm1.entry,
+  });
+
+  const dm2 = await h.rpcDmSend({
+    session_id: "ses_A",
+    to: "ses_B",
+    text: "with label",
+    label: "ops",
+  });
+  assert.equal(dm2.entry.label, "ops");
+  assert.equal(h.state.prompts[1].text, "[DM from ops (via @session:ses_A)]: with label");
+  assert.equal(h.state.prompts[1].delivery, "steer");
+
+  const list = await h.rpcDmList({ session_id: "ses_A" });
+  assert.equal(list.root_session_id, "ses_A");
+  assert.equal(list.threads.length, 1);
+  assert.equal(list.threads[0].peer, "ses_B");
+  assert.equal(list.threads[0].count, 2);
+  assert.equal(list.threads[0].last_id, 2);
+  assert.equal(list.threads[0].last_text, "with label");
+
+  const dmRead = await h.rpcDmRead({ session_id: "ses_A_child", peer: "ses_B_child" });
+  assert.equal(dmRead.total, 2);
+  assert.deepEqual(
+    dmRead.entries.map((e) => e.text),
+    ["hello B", "with label"],
+  );
+  await assert.rejects(() => h.rpcDmRead({ session_id: "ses_A" }), /Target session ID is required/);
+  await assert.rejects(() => h.rpcDmRead({ peer: "ses_B" }), /No active session/);
+
+  const dclear = await h.rpcDmClear({ session_id: "ses_A_child", peer: "ses_B" });
+  assert.ok(dclear.archived_to);
+  const clearEvent = h.state.events.find((e) => e.name === "dm_cleared");
+  assert.deepEqual(clearEvent.data, {
+    peer_a: "ses_A",
+    peer_b: "ses_B",
+    archived_to: dclear.archived_to,
+  });
+  const listAfter = await h.rpcDmList({ session_id: "ses_A" });
+  assert.equal(listAfter.threads.length, 0);
+  const dmReadAfter = await h.rpcDmRead({ session_id: "ses_A", peer: "ses_B" });
+  assert.equal(dmReadAfter.total, 0);
+
+  const bclear = await h.rpcClear({ session_id: "ses_A_child" });
+  assert.equal(bclear.root_session_id, "ses_A");
+  assert.ok(bclear.archived_to);
+  const boardClearEvent = h.state.events.find((e) => e.name === "board_cleared");
+  assert.deepEqual(boardClearEvent.data, bclear);
+  const readAfter = await h.rpcRead({ session_id: "ses_A" });
+  assert.equal(readAfter.total, 0);
+  assert.equal(readAfter.last_id, 0);
+});
+
+test("board_clear tool archives, emits board_cleared, and reports empty boards", async (t) => {
   const h = await setup(t);
   await h.post({ text: "first" }, "ses_A");
 
-  const res = await h.clear({}, "ses_A");
-  const cleared = h.state.events.find((e) => e.name === "cleared");
-  assert.ok(cleared);
-  assert.equal(cleared.data.room, "ses_A");
-  assert.ok(cleared.data.archived_to);
-  assert.equal(res.content, `Cleared ses_A (archived to ${cleared.data.archived_to})`);
+  const res = await h.clear({}, "ses_A_child");
+  const ev = h.state.events.find((e) => e.name === "board_cleared");
+  assert.ok(ev);
+  assert.equal(ev.data.root_session_id, "ses_A");
+  assert.ok(ev.data.archived_to);
+  assert.equal(res.content, `Cleared board (archived to ${ev.data.archived_to})`);
 
-  const after = await h.read({}, "ses_A");
-  assert.equal(after.content.split("\n")[0], "[board:ses_A last_id=0 showing=0/0]");
-  const { total } = await h.rpcRead({ session_id: "ses_A" });
-  assert.equal(total, 0);
+  const readAfter = await h.read({}, "ses_A");
+  assert.equal(readAfter.content.split("\n")[0], "[board last_id=0 showing=0/0]");
 
   const empty = await h.clear({}, "ses_A");
-  assert.equal(empty.content, "Board ses_A was already empty");
-  assert.equal(h.state.events.filter((e) => e.name === "cleared").length, 2);
+  assert.equal(empty.content, "Board was already empty");
+  assert.equal(h.state.events.filter((e) => e.name === "board_cleared").length, 2);
 });

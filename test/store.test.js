@@ -6,25 +6,34 @@ import path from "node:path";
 import BoardRpcDefault, { BoardRpc } from "../src/rpc.js";
 import {
   _resetCache,
-  appendEntry,
-  clearRoom,
-  formatEntries,
-  formatEntry,
-  getBoardInfo,
+  appendBoard,
+  appendDm,
+  boardFilePath,
+  clearBoard,
+  clearDm,
+  dmFilePath,
+  dmThreadId,
+  formatBoardEntries,
+  formatBoardEntry,
+  formatDmEntries,
+  formatDmEntry,
   getBoardsDir,
-  isMember,
-  listBoardsForMember,
+  listDmThreads,
   normalizeSessionRef,
-  parseMentions,
-  readRoom,
-  roomFilePath,
-  sanitizeRoom,
+  parseDmFilename,
+  readBoard,
+  readDm,
+  sanitizeId,
   shortSession,
 } from "../src/store.js";
 
 const OWNER = "ses_d3699bc6bffdGBtnUIQmAzZQSs";
-const GUEST = "ses_guestB000000000000GuestX";
-const THIRD = "ses_thirdD0000000000000ThirdX";
+const DM_A = "ses_dmAlpha00000000000A1";
+const DM_B = "ses_dmBravo00000000000B2";
+const DM_C = "ses_dmCharlie000000000C3";
+const DM_D = "ses_dmDelta00000000000D4";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let root;
 let boardsDir;
@@ -35,39 +44,35 @@ before(() => {
   boardsDir = path.join(root, "boards");
   prevDir = process.env.OPENCODE_BOARD_DIR;
   process.env.OPENCODE_BOARD_DIR = boardsDir;
+  _resetCache();
 });
 
 after(() => {
+  _resetCache();
   if (prevDir === undefined) delete process.env.OPENCODE_BOARD_DIR;
   else process.env.OPENCODE_BOARD_DIR = prevDir;
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test("sanitizeRoom preserves ASCII case while blocking traversal", () => {
+test("sanitizeId preserves ASCII case while blocking traversal", () => {
   assert.equal(getBoardsDir(), boardsDir);
-  assert.equal(sanitizeRoom(OWNER), OWNER);
-  assert.equal(sanitizeRoom("  My Room  "), "My-Room");
-  assert.equal(sanitizeRoom("UPPER_Case.Room-1"), "UPPER_Case.Room-1");
-  assert.equal(sanitizeRoom("../../etc/passwd"), "etc-passwd");
-  assert.equal(sanitizeRoom("..\\..\\windows"), "windows");
-  assert.equal(sanitizeRoom("a\\b/c"), "a-b-c");
-  assert.equal(sanitizeRoom("..."), "default");
-  assert.equal(sanitizeRoom(""), "default");
-  assert.equal(sanitizeRoom("   "), "default");
-  assert.equal(sanitizeRoom(undefined), "default");
-  assert.equal(sanitizeRoom("a".repeat(100)).length, 64);
-  assert.equal(sanitizeRoom("foo..."), "foo");
-
-  const tricky = sanitizeRoom("A/B..C\\D  E");
-  assert.equal(tricky, "A-B.C-D-E");
-  assert.ok(!tricky.includes("/") && !tricky.includes("\\") && !tricky.includes(".."));
-
-  assert.equal(roomFilePath(OWNER), path.join(boardsDir, `${OWNER}.jsonl`));
-  assert.equal(roomFilePath("My Room"), path.join(boardsDir, "My-Room.jsonl"));
-  assert.notEqual(roomFilePath("My Room"), roomFilePath("my room"));
+  assert.equal(sanitizeId(OWNER), OWNER);
+  assert.equal(sanitizeId("  My Board  "), "My-Board");
+  assert.equal(sanitizeId("UPPER_Case.Room-1"), "UPPER_Case.Room-1");
+  assert.notEqual(sanitizeId("My Board"), sanitizeId("my board"));
+  assert.equal(sanitizeId("../../etc/passwd"), "etc-passwd");
+  assert.equal(sanitizeId("..\\..\\windows"), "windows");
+  assert.equal(sanitizeId("A/B..C\\D  E"), "A-B.C-D-E");
+  assert.equal(sanitizeId("..."), "default");
+  assert.equal(sanitizeId(""), "default");
+  assert.equal(sanitizeId("   "), "default");
+  assert.equal(sanitizeId(undefined), "default");
+  assert.equal(sanitizeId("a".repeat(100)).length, 64);
+  assert.equal(boardFilePath(OWNER), path.join(boardsDir, `${OWNER}.jsonl`));
+  assert.equal(boardFilePath("My Board"), path.join(boardsDir, "My-Board.jsonl"));
 });
 
-test("normalizeSessionRef and parseMentions handle @session: and @ prefixes", () => {
+test("normalizeSessionRef and shortSession", () => {
   assert.equal(normalizeSessionRef("@session:ses_abc123"), "ses_abc123");
   assert.equal(normalizeSessionRef("@ses_abc123"), "ses_abc123");
   assert.equal(normalizeSessionRef("ses_abc123"), "ses_abc123");
@@ -76,520 +81,337 @@ test("normalizeSessionRef and parseMentions handle @session: and @ prefixes", ()
   assert.equal(normalizeSessionRef(null), "");
   assert.equal(normalizeSessionRef(undefined), "");
 
-  const text = "ping @session:ses_abc123 and @ses_xyz_9, cc @ses_abc123 @notases_1";
-  assert.deepEqual(parseMentions(text), ["ses_abc123", "ses_xyz_9"]);
-  assert.deepEqual(parseMentions("@session:ses_abc123 @ses_abc123"), ["ses_abc123"]);
-  assert.deepEqual(parseMentions("no mentions"), []);
-  assert.deepEqual(parseMentions(null), []);
-});
-
-test("shortSession and format helpers", () => {
   assert.equal(shortSession(""), "unknown");
-  assert.equal(shortSession(undefined), "unknown");
+  assert.equal(shortSession(null), "unknown");
   assert.equal(shortSession("human"), "human");
-  assert.equal(shortSession(OWNER), "ses_…AzZQSs");
   assert.equal(shortSession("ses_short"), "ses_short");
-  assert.notEqual(shortSession("ses_d368b20f1ffeZMtW0jYYVQ8slD"), shortSession("ses_d368b2015ffesOB86ydCLsjd3Y"));
-  assert.equal(shortSession("abcdefghijklmnop"), "abcdef…mnop");
-
-  const line = formatEntry({
-    id: 3,
-    from: "ses_1234567890abcdef",
-    label: "Alpha",
-    text: "working",
-    mentions: ["ses_abcdef1234567890", "human"],
-  });
-  assert.equal(line, "#3 Alpha (ses_1234567890abcdef) -> ses_abcdef1234567890, human: working");
-  assert.equal(formatEntry({ id: 4, from: "human", text: "hi" }), "#4 human: hi");
-  assert.equal(formatEntry({ id: 5, text: "no from" }), "#5 unknown: no from");
-  assert.equal(formatEntries([]), "(no entries)");
-  assert.equal(
-    formatEntries([
-      { id: 1, from: "human", text: "a" },
-      { id: 2, from: "human", label: "You", text: "b" },
-    ]),
-    "#1 human: a\n#2 You (human): b",
-  );
+  assert.equal(shortSession(OWNER), `ses_…${OWNER.slice(-6)}`);
+  assert.equal(shortSession("abcdefghijklmno"), "abcdef…lmno");
 });
 
-test("listBoardsForMember defaults an unknown session before any board exists", () => {
-  assert.equal(fs.existsSync(boardsDir), false);
-  assert.deepEqual(listBoardsForMember(), {
-    root_session_id: "",
-    default_room: "",
-    recommended_room: "",
-    rooms: [],
-  });
-  assert.deepEqual(listBoardsForMember(""), {
-    root_session_id: "",
-    default_room: "",
-    recommended_room: "",
-    rooms: [],
-  });
+test("dmThreadId is symmetric and parseDmFilename only accepts active DM files", () => {
+  const id = dmThreadId(DM_A, DM_B);
+  const sorted = [DM_A, DM_B].sort();
+  assert.equal(id, dmThreadId(DM_B, DM_A));
+  assert.equal(id, `dm--${sorted[0]}--${sorted[1]}`);
+  assert.equal(dmFilePath(DM_A, DM_B), dmFilePath(DM_B, DM_A));
+  assert.equal(dmFilePath(DM_A, DM_B), path.join(boardsDir, `${id}.jsonl`));
+  assert.equal(dmThreadId("b b", "A"), "dm--A--b-b");
 
-  const listing = listBoardsForMember(OWNER);
-  assert.deepEqual(listing, {
-    root_session_id: OWNER,
-    default_room: OWNER,
-    recommended_room: OWNER,
-    rooms: [{ id: OWNER, own: true, count: 0, last_id: 0, members: [OWNER], updated_at: null }],
-  });
-  assert.equal(fs.existsSync(boardsDir), false);
-
-  assert.deepEqual(getBoardInfo(OWNER), {
-    room: OWNER,
-    exists: false,
-    entries: [],
-    members: [OWNER],
-    last_id: 0,
-    updated_at: null,
-  });
-  assert.deepEqual(getBoardInfo("never-created"), {
-    room: "never-created",
-    exists: false,
-    entries: [],
-    members: [],
-    last_id: 0,
-    updated_at: null,
-  });
+  assert.deepEqual(parseDmFilename("dm--ses_A--ses_B.jsonl"), ["ses_A", "ses_B"]);
+  assert.deepEqual(parseDmFilename("dm--a.b--c_d-e.jsonl"), ["a.b", "c_d-e"]);
+  assert.equal(parseDmFilename("dm--ses_A--ses_B.archive-20260101T000000Z.jsonl"), null);
+  assert.equal(parseDmFilename(`${OWNER}.jsonl`), null);
+  assert.equal(parseDmFilename("xdm--a--b.jsonl"), null);
+  assert.equal(parseDmFilename("dm--only-one.jsonl"), null);
+  assert.equal(parseDmFilename("dm--ses_A--ses_B.txt"), null);
+  assert.equal(parseDmFilename(""), null);
 });
 
-test("appendEntry writes entries and validates input", async () => {
-  const created = await appendEntry("Basics Room", {
-    from: "human",
-    label: "You",
-    text: "  hello  ",
-    mentions: [`@session:${GUEST}`, `@${GUEST}`, " ", "@human"],
-  });
-  assert.equal(created.entry.id, 1);
-  assert.equal(created.entry.text, "hello");
-  assert.equal(created.entry.from, "human");
-  assert.equal(created.entry.label, "You");
-  assert.deepEqual(created.entry.mentions, [GUEST, "human"]);
-  assert.ok(!Number.isNaN(Date.parse(created.entry.ts)));
-  assert.deepEqual(created.members, []);
-  assert.deepEqual(created.invited, []);
-  assert.equal(roomFilePath("Basics Room"), path.join(boardsDir, "Basics-Room.jsonl"));
+test("format helpers render board and DM entries", () => {
+  const entry = { id: 1, from: "agent", text: "hello" };
+  assert.equal(formatBoardEntry(entry), "#1 agent: hello");
+  assert.equal(formatBoardEntry({ id: 2, from: "ses_x", label: "Scout", text: "ok" }), "#2 Scout (ses_x): ok");
+  assert.equal(formatBoardEntry({ id: 3, text: "anon" }), "#3 unknown: anon");
+  assert.equal(formatBoardEntries([]), "(no entries)");
+  assert.equal(formatBoardEntries(undefined), "(no entries)");
+  assert.equal(formatBoardEntries([entry, { id: 2, from: "b", text: "two" }]), "#1 agent: hello\n#2 b: two");
 
-  const defaults = await appendEntry("Basics Room", { from: "ses_abcdef1234567890", text: "plain" });
-  assert.equal(defaults.entry.id, 2);
-  assert.equal("label" in defaults.entry, false);
-  assert.equal("mentions" in defaults.entry, false);
-
-  await assert.rejects(() => appendEntry("Basics Room", { from: "human", text: "   " }), /text/);
-  await assert.rejects(() => appendEntry("Basics Room", { from: "human", text: null }), /text/);
-
-  const rawLines = fs.readFileSync(roomFilePath("Basics Room"), "utf8").trim().split(/\r?\n/);
-  assert.equal(rawLines.length, 2);
-  assert.equal("_meta" in JSON.parse(rawLines[0]), false);
-
-  const result = readRoom("Basics Room");
-  assert.equal(result.room, "Basics-Room");
-  assert.equal(result.total, 2);
-  assert.equal(result.last_id, 2);
-  assert.equal(result.exists, true);
-  assert.deepEqual(result.members, []);
-  assert.deepEqual(result.entries.map((e) => e.id), [1, 2]);
-
-  assert.deepEqual(readRoom("never-created"), {
-    room: "never-created",
-    entries: [],
-    total: 0,
-    last_id: 0,
-    members: [],
-    exists: false,
-  });
+  assert.equal(formatDmEntry({ id: 1, from: "a", to: "b", text: "hi" }), "#1 a -> b: hi");
+  assert.equal(formatDmEntry({ id: 2, from: "a", label: "Alpha", to: "b", text: "yo" }), "#2 Alpha (a) -> b: yo");
+  assert.equal(formatDmEntry({ id: 3, to: "b", text: "?" }), "#3 unknown -> b: ?");
+  assert.equal(formatDmEntries([]), "(no messages)");
+  assert.equal(formatDmEntries(undefined), "(no messages)");
+  assert.equal(formatDmEntries([{ id: 1, from: "a", to: "b", text: "hi" }]), "#1 a -> b: hi");
 });
 
-test("membership meta lines live in the jsonl and stay invisible to message entries", async () => {
-  const first = await appendEntry(OWNER, {
-    from: OWNER,
-    label: "Owner",
-    text: "hello team",
-    mentions: [`@session:${GUEST}`, "@human"],
-    addMembers: [`@session:${GUEST}`, `@${GUEST}`, `@${OWNER}`],
-  });
-  assert.equal(first.entry.id, 1);
-  assert.deepEqual(first.members, [OWNER, GUEST]);
-  assert.deepEqual(first.invited, [GUEST]);
-
-  const lines = fs.readFileSync(roomFilePath(OWNER), "utf8").trim().split(/\r?\n/);
-  assert.equal(lines.length, 2);
-  const meta = JSON.parse(lines[0]);
-  assert.equal(meta._meta, "members");
-  assert.deepEqual(meta.members, [OWNER, GUEST]);
-  assert.equal(typeof meta.ts, "string");
-  assert.equal(JSON.parse(lines[1]).id, 1);
-  assert.equal(roomFilePath(OWNER), path.join(boardsDir, `${OWNER}.jsonl`));
-
-  const info = getBoardInfo(OWNER);
-  assert.equal(info.room, OWNER);
-  assert.equal(info.exists, true);
-  assert.deepEqual(info.members, [OWNER, GUEST]);
-  assert.deepEqual(info.entries.map((e) => e.id), [1]);
-  assert.equal(info.last_id, 1);
-  assert.equal(typeof info.updated_at, "string");
-  assert.equal(isMember(info, OWNER), true);
-  assert.equal(isMember(info, GUEST), true);
-  assert.equal(isMember(info, THIRD), false);
-  assert.equal(isMember(info, ""), false);
-  assert.equal(isMember(info, undefined), false);
-
-  const read = readRoom(OWNER);
-  assert.equal(read.room, OWNER);
-  assert.equal(read.exists, true);
-  assert.deepEqual(read.members, [OWNER, GUEST]);
-  assert.equal(read.total, 1);
-  assert.equal(read.last_id, 1);
-  assert.equal(read.entries.length, 1);
-  assert.equal(read.entries[0].text, "hello team");
-
-  // Re-inviting existing members does not append another meta line.
-  const again = await appendEntry(OWNER, {
-    from: GUEST,
-    text: "still here",
-    addMembers: [GUEST, `@session:${OWNER}`],
-  });
-  assert.equal(again.entry.id, 2);
-  assert.deepEqual(again.invited, []);
-  assert.deepEqual(again.members, [OWNER, GUEST]);
-  assert.equal(fs.readFileSync(roomFilePath(OWNER), "utf8").trim().split(/\r?\n/).length, 3);
-
-  const invited = await appendEntry(OWNER, { from: OWNER, text: "welcome", addMembers: [THIRD] });
-  assert.equal(invited.entry.id, 3);
-  assert.deepEqual(invited.invited, [THIRD]);
-  assert.deepEqual(invited.members, [OWNER, GUEST, THIRD]);
-  const afterInvite = fs
-    .readFileSync(roomFilePath(OWNER), "utf8")
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => JSON.parse(line));
-  assert.equal(afterInvite.length, 5);
-  assert.equal(afterInvite[3]._meta, "members");
-  assert.deepEqual(afterInvite[3].members, [OWNER, GUEST, THIRD]);
-  assert.equal(afterInvite[4].id, 3);
-
-  // Membership survives a restart (fresh cache) and stays out of entries.
-  _resetCache();
-  const restarted = getBoardInfo(OWNER);
-  assert.deepEqual(restarted.members, [OWNER, GUEST, THIRD]);
-  assert.deepEqual(restarted.entries.map((e) => e.id), [1, 2, 3]);
-  assert.deepEqual(readRoom(OWNER, { limit: 100 }).members, [OWNER, GUEST, THIRD]);
-});
-
-test("listBoardsForMember isolates boards and recommends a shared board when own is empty", async () => {
-  const A = "ses_AlphaTree00000000000RootA";
-  const B = "ses_BravoTree00000000000RootB";
-  const C = "ses_CharlieTree00000000RootC";
-
-  const posted = await appendEntry(A, { from: A, label: "Alpha", text: "hello from A", addMembers: [B] });
-  assert.deepEqual(posted.invited, [B]);
-
-  const boardA = getBoardInfo(A);
-  assert.equal(isMember(boardA, A), true);
-  assert.equal(isMember(boardA, B), true);
-  assert.equal(isMember(boardA, C), false);
-
-  const forB = listBoardsForMember(B);
-  assert.equal(forB.root_session_id, B);
-  assert.equal(forB.default_room, B);
-  assert.equal(forB.recommended_room, A);
-  assert.equal(forB.rooms.length, 2);
-  assert.deepEqual(forB.rooms[0], { id: B, own: true, count: 0, last_id: 0, members: [B], updated_at: null });
-  assert.equal(forB.rooms[1].id, A);
-  assert.equal(forB.rooms[1].own, false);
-  assert.equal(forB.rooms[1].count, 1);
-  assert.equal(forB.rooms[1].last_id, 1);
-  assert.deepEqual(forB.rooms[1].members, [A, B]);
-  assert.equal(typeof forB.rooms[1].updated_at, "string");
-
-  const forA = listBoardsForMember(A);
-  assert.equal(forA.recommended_room, A);
-  assert.deepEqual(forA.rooms.map((r) => r.id), [A]);
-  assert.equal(forA.rooms[0].own, true);
-  assert.equal(forA.rooms[0].count, 1);
-
-  const forC = listBoardsForMember(C);
-  assert.equal(forC.root_session_id, C);
-  assert.equal(forC.default_room, C);
-  assert.equal(forC.recommended_room, C);
-  assert.deepEqual(forC.rooms, [{ id: C, own: true, count: 0, last_id: 0, members: [C], updated_at: null }]);
-
-  // Once B posts on its own board, B stays on its own board and A never sees B's board.
-  await appendEntry(B, { from: B, label: "Bravo", text: "B here" });
-  const forBAfter = listBoardsForMember(B);
-  assert.equal(forBAfter.recommended_room, B);
-  assert.deepEqual(forBAfter.rooms.map((r) => r.id), [B, A]);
-  assert.equal(forBAfter.rooms[0].count, 1);
-  assert.deepEqual(forBAfter.rooms[0].members, [B]);
-  assert.equal(forBAfter.rooms[1].count, 1);
-
-  const forAAfter = listBoardsForMember(A);
-  assert.deepEqual(forAAfter.rooms.map((r) => r.id), [A]);
-  assert.equal(forAAfter.recommended_room, A);
-
-  const forCAfter = listBoardsForMember(C);
-  assert.deepEqual(forCAfter.rooms.map((r) => r.id), [C]);
-});
-
-test("listBoardsForMember sorts shared boards newest first and recommends the first with messages", () => {
-  const M = "ses_MemberSort00000000000Memb";
-  const NewestEmpty = "ses_shareNewestEmpty00000000X";
-  const NewestWithMsg = "ses_shareNewestMsg0000000000X";
-  const TieA = "ses_shareTieA000000000000000X";
-  const TieB = "ses_shareTieB000000000000000X";
-  const Old = "ses_shareOld0000000000000000X";
-  const NoTs = "ses_shareNoTs000000000000000X";
-
-  const write = (room, lines) => {
-    fs.mkdirSync(boardsDir, { recursive: true });
-    fs.writeFileSync(roomFilePath(room), lines.map((line) => JSON.stringify(line)).join("\n") + "\n", "utf8");
-  };
-  const meta = (ts) => (ts ? { _meta: "members", members: [M], ts } : { _meta: "members", members: [M] });
-  const entry = (ts) => ({ id: 1, ts, from: M, text: "hi" });
-
-  write(NewestEmpty, [meta("2026-04-01T00:00:00.000Z")]);
-  write(NewestWithMsg, [meta("2026-03-01T00:00:00.000Z"), entry("2026-03-01T00:00:00.000Z")]);
-  write(TieB, [meta("2026-02-01T00:00:00.000Z"), entry("2026-02-01T00:00:00.000Z")]);
-  write(TieA, [meta("2026-02-01T00:00:00.000Z"), entry("2026-02-01T00:00:00.000Z")]);
-  write(Old, [
-    meta("2026-01-01T00:00:00.000Z"),
-    entry("2026-01-01T00:00:00.000Z"),
-    { id: 2, ts: "2026-01-02T00:00:00.000Z", from: M, text: "second" },
-  ]);
-  write(NoTs, [meta()]);
-
-  const forM = listBoardsForMember(M);
-  assert.deepEqual(forM.rooms.map((r) => r.id), [M, NewestEmpty, NewestWithMsg, TieA, TieB, Old, NoTs]);
-  assert.equal(forM.rooms[0].own, true);
-  assert.equal(forM.rooms[0].count, 0);
-  assert.equal(forM.recommended_room, NewestWithMsg);
-  assert.equal(forM.rooms.find((r) => r.id === NoTs).updated_at, null);
-  assert.equal(forM.rooms.find((r) => r.id === Old).count, 2);
-  assert.equal(forM.rooms.find((r) => r.id === Old).last_id, 2);
-  assert.equal(forM.rooms.find((r) => r.id === Old).updated_at, "2026-01-02T00:00:00.000Z");
-
-  // When no shared board has messages yet, recommended_room falls back to the first shared one.
-  const M2 = "ses_MemberSortTwo000000000M2";
-  const EmptyShared = "ses_shareEmptyOnly000000000X";
-  write(EmptyShared, [{ _meta: "members", members: [M2], ts: "2026-05-01T00:00:00.000Z" }]);
-  const forM2 = listBoardsForMember(M2);
-  assert.deepEqual(forM2.rooms.map((r) => r.id), [M2, EmptyShared]);
-  assert.equal(forM2.recommended_room, EmptyShared);
-});
-
-test("15 concurrent appends get monotonic ids 1..15 with no corrupted lines", async () => {
-  _resetCache();
+test("15 concurrent board appends get monotonic ids 1..15", async () => {
+  const rootId = "ses_boardConcurrent000001";
   const results = await Promise.all(
-    Array.from({ length: 15 }, (_, i) => appendEntry("concurrent", { from: `ses_${i}`, label: `A${i}`, text: `msg ${i}` })),
+    Array.from({ length: 15 }, (_, i) => appendBoard(rootId, { from: "agent", text: `msg ${i + 1}` })),
   );
-  assert.deepEqual(
-    results.map((r) => r.entry.id),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-  );
+  const expectedIds = Array.from({ length: 15 }, (_, i) => i + 1);
+  assert.deepEqual(results.map((e) => e.id).sort((a, b) => a - b), expectedIds);
 
-  const lines = fs
-    .readFileSync(roomFilePath("concurrent"), "utf8")
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const board = readBoard(rootId);
+  assert.equal(board.root_session_id, rootId);
+  assert.equal(board.entries.length, 15);
+  assert.equal(board.total, 15);
+  assert.equal(board.last_id, 15);
+  assert.deepEqual(board.entries.map((e) => e.id), expectedIds);
+  assert.ok(board.entries.every((e) => typeof e.ts === "string" && e.text.startsWith("msg ")));
+
+  const lines = fs.readFileSync(boardFilePath(rootId), "utf8").trim().split("\n");
   assert.equal(lines.length, 15);
-  const parsed = lines.map((line) => JSON.parse(line));
-  assert.deepEqual(
-    parsed.map((e) => e.id),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-  );
-  assert.deepEqual(
-    parsed.map((e) => e.text).sort(),
-    Array.from({ length: 15 }, (_, i) => `msg ${i}`).sort(),
-  );
+  assert.doesNotThrow(() => lines.forEach((line) => JSON.parse(line)));
+
+  const labeled = await appendBoard("ses_boardLabel0000000001", { from: "a", label: "  ", text: "blank label" });
+  assert.equal("label" in labeled, false);
+  await assert.rejects(appendBoard(rootId, { text: "   " }), /non-empty/);
 });
 
-test("recovers max id from disk after _resetCache and across external writes", async () => {
+test("board recovers max id from disk after external writes and cache reset", async () => {
+  const rootId = "ses_boardExternal0000001";
+  await appendBoard(rootId, { text: "first" });
+  const file = boardFilePath(rootId);
+  fs.appendFileSync(file, JSON.stringify({ id: 50, ts: new Date().toISOString(), from: "ext", text: "external" }) + "\n", "utf8");
   _resetCache();
-  const next = await appendEntry("concurrent", { from: "ses_cold", text: "sixteen" });
-  assert.equal(next.entry.id, 16);
 
-  // Simulate another plugin instance appending #17 directly to disk.
-  fs.appendFileSync(
-    roomFilePath("concurrent"),
-    JSON.stringify({ id: 17, ts: new Date().toISOString(), from: "ses_other", text: "seventeen" }) + "\n",
-    "utf8",
-  );
-  const afterExternal = await appendEntry("concurrent", { from: "ses_cold", text: "eighteen" });
-  assert.equal(afterExternal.entry.id, 18);
-
-  const room = readRoom("concurrent", { limit: 50 });
-  assert.equal(room.total, 18);
-  assert.equal(room.last_id, 18);
-  assert.equal(room.exists, true);
-  assert.deepEqual(room.members, []);
+  const next = await appendBoard(rootId, { text: "after external" });
+  assert.equal(next.id, 51);
+  const board = readBoard(rootId);
+  assert.equal(board.last_id, 51);
+  assert.deepEqual(board.entries.map((e) => e.id), [1, 50, 51]);
 });
 
 test("malformed jsonl lines are skipped on read and max id recovery", async () => {
-  await appendEntry("dirty", { from: "human", text: "one" });
-  await appendEntry("dirty", { from: "human", text: "two" });
-  fs.appendFileSync(
-    roomFilePath("dirty"),
+  const rootId = "ses_boardMalformed000001";
+  fs.mkdirSync(boardsDir, { recursive: true });
+  fs.writeFileSync(
+    boardFilePath(rootId),
     [
+      JSON.stringify({ id: 1, ts: "2026-01-01T00:00:00.000Z", from: "a", text: "one" }),
+      "{not json",
+      JSON.stringify({ id: "bad" }),
+      JSON.stringify({ id: null, text: "nope" }),
+      JSON.stringify([1, 2, 3]),
       "",
-      "not json",
-      '{"id":"not-a-number","text":"bad"}',
-      "[1,2,3]",
+      JSON.stringify({ id: 7, ts: "2026-01-02T00:00:00.000Z", from: "b", text: "seven" }),
       "null",
-      '{"id":7,"ts":"2026-01-01T00:00:00.000Z","from":"human","text":"manual seven"}',
-      '{"id":8,"text":truncated',
-      "",
-    ].join("\n"),
+      "42",
+    ].join("\n") + "\n",
     "utf8",
   );
 
-  const listing = readRoom("dirty", { limit: 100 });
-  assert.deepEqual(
-    listing.entries.map((e) => e.id),
-    [1, 2, 7],
-  );
-  assert.equal(listing.total, 3);
-  assert.equal(listing.last_id, 7);
-  assert.equal(listing.exists, true);
-  assert.deepEqual(listing.members, []);
-
-  _resetCache();
-  const next = await appendEntry("dirty", { from: "human", text: "after malformed" });
-  assert.equal(next.entry.id, 8);
-
-  const filtered = readRoom("dirty", { since_id: 2, limit: 100 });
-  assert.deepEqual(
-    filtered.entries.map((e) => e.id),
-    [7, 8],
-  );
-  assert.equal(filtered.last_id, 8);
-
-  // Malformed or non-string membership lines are ignored without corrupting valid members.
-  const dirtySes = "ses_DirtySession000000000Dirty";
-  await appendEntry(dirtySes, { from: dirtySes, text: "first" });
-  fs.appendFileSync(
-    roomFilePath(dirtySes),
-    [
-      '{"_meta":"members","members":"nope"}',
-      '{"_meta":"members","members":[null,42,"","  ","ses_ManualInvite000000000InvX"]}',
-      "not json",
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-  const sesInfo = getBoardInfo(dirtySes);
-  assert.deepEqual(sesInfo.entries.map((e) => e.id), [1]);
-  assert.equal(sesInfo.last_id, 1);
-  assert.deepEqual(sesInfo.members, [dirtySes, "ses_ManualInvite000000000InvX"]);
-  assert.equal(isMember(sesInfo, "ses_ManualInvite000000000InvX"), true);
+  const board = readBoard(rootId);
+  assert.deepEqual(board.entries.map((e) => e.id), [1, 7]);
+  assert.equal(board.last_id, 7);
+  assert.equal(board.total, 2);
+  const next = await appendBoard(rootId, { text: "eight" });
+  assert.equal(next.id, 8);
 });
 
-test("readRoom filters by since_id and returns the newest limit entries", async () => {
-  for (const text of ["one", "two", "three", "four", "five"]) {
-    await appendEntry("filters", { from: "human", text });
-  }
+test("readBoard filters by since_id and clamps limit", async () => {
+  const rootId = "ses_boardWindow000000001";
+  for (let i = 1; i <= 5; i += 1) await appendBoard(rootId, { from: "a", text: `m${i}` });
 
-  let res = readRoom("filters");
-  assert.equal(res.exists, true);
-  assert.deepEqual(res.members, []);
-  assert.equal(res.total, 5);
-  assert.deepEqual(res.entries.map((e) => e.id), [1, 2, 3, 4, 5]);
+  const windowed = readBoard(rootId, { since_id: 2, limit: 2 });
+  assert.deepEqual(windowed.entries.map((e) => e.id), [4, 5]);
+  assert.equal(windowed.total, 3);
+  assert.equal(windowed.last_id, 5);
 
-  res = readRoom("filters", { since_id: 2 });
-  assert.deepEqual(res.entries.map((e) => e.id), [3, 4, 5]);
-  assert.equal(res.total, 3);
-  assert.equal(res.last_id, 5);
+  assert.deepEqual(readBoard(rootId, { since_id: 5 }).entries, []);
+  assert.equal(readBoard(rootId, { since_id: 5 }).total, 0);
+  assert.equal(readBoard(rootId, { limit: 0 }).entries.length, 5);
+  assert.equal(readBoard(rootId, { limit: -3 }).entries.length, 5);
 
-  res = readRoom("filters", { limit: 2 });
-  assert.deepEqual(res.entries.map((e) => e.id), [4, 5]);
-  assert.equal(res.total, 5);
-  assert.equal(res.last_id, 5);
-
-  res = readRoom("filters", { since_id: 2, limit: 2 });
-  assert.deepEqual(res.entries.map((e) => e.id), [4, 5]);
-  assert.equal(res.total, 3);
-  assert.equal(res.last_id, 5);
-
-  res = readRoom("filters", { since_id: 5 });
-  assert.deepEqual(res.entries, []);
-  assert.equal(res.total, 0);
-  assert.equal(res.last_id, 5);
+  const missing = readBoard("ses_boardWindowMissing01");
+  assert.deepEqual(missing.entries, []);
+  assert.equal(missing.total, 0);
+  assert.equal(missing.last_id, 0);
 });
 
-test("clearRoom archives and resets ids and drops shared membership", async () => {
-  await appendEntry("Clear Me", { from: "human", text: "before clear" });
-  await appendEntry("Clear Me", { from: "human", text: "second" });
+test("clearBoard archives the log and resets ids", async () => {
+  const rootId = "ses_boardClear0000000001";
+  await appendBoard(rootId, { from: "a", text: "one" });
+  await appendBoard(rootId, { from: "a", text: "two" });
+  const file = boardFilePath(rootId);
 
-  assert.deepEqual(await clearRoom("no-such-room"), { room: "no-such-room", archived_to: null });
+  const cleared = await clearBoard(rootId);
+  assert.equal(cleared.root_session_id, rootId);
+  assert.match(cleared.archived_to, /^ses_boardClear0000000001\.archive-\d{8}T\d{6}Z(?:-\d+)?\.jsonl$/);
+  assert.equal(fs.existsSync(file), false);
+  const archived = fs.readFileSync(path.join(boardsDir, cleared.archived_to), "utf8");
+  assert.equal(archived.trim().split("\n").length, 2);
 
-  const cleared = await clearRoom("Clear Me");
-  assert.equal(cleared.room, "Clear-Me");
-  assert.match(cleared.archived_to, /^Clear-Me\.archive-\d{8}T\d{6}Z(?:-\d+)?\.jsonl$/);
-  assert.equal(fs.existsSync(roomFilePath("Clear Me")), false);
-  assert.equal(fs.existsSync(path.join(boardsDir, cleared.archived_to)), true);
+  const empty = readBoard(rootId);
+  assert.deepEqual(empty.entries, []);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.last_id, 0);
 
-  const archived = fs
-    .readFileSync(path.join(boardsDir, cleared.archived_to), "utf8")
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => JSON.parse(line));
-  assert.deepEqual(archived.map((e) => e.id), [1, 2]);
+  const next = await appendBoard(rootId, { from: "a", text: "fresh" });
+  assert.equal(next.id, 1);
 
-  assert.deepEqual(getBoardInfo("Clear Me"), {
-    room: "Clear-Me",
-    exists: false,
-    entries: [],
-    members: [],
-    last_id: 0,
-    updated_at: null,
+  const clearedAgain = await clearBoard("ses_boardClearMissing001");
+  assert.equal(clearedAgain.root_session_id, "ses_boardClearMissing001");
+  assert.equal(clearedAgain.archived_to, null);
+});
+
+test("appendDm and readDm are symmetric from both participants", async () => {
+  const first = await appendDm(DM_A, DM_B, {
+    from: "agentA",
+    from_root: DM_A,
+    to: "agentB",
+    to_root: DM_B,
+    label: "Alpha",
+    text: "hello B",
   });
-  assert.equal(readRoom("Clear Me").last_id, 0);
-  assert.equal(readRoom("Clear Me").entries.length, 0);
+  assert.equal(first.id, 1);
+  assert.equal(first.from, "agentA");
+  assert.equal(first.from_root, DM_A);
+  assert.equal(first.to, "agentB");
+  assert.equal(first.to_root, DM_B);
+  assert.equal(first.label, "Alpha");
 
-  const fresh = await appendEntry("Clear Me", { from: "human", text: "fresh" });
-  assert.equal(fresh.entry.id, 1);
-
-  const clearedAgain = await clearRoom("Clear Me");
-  assert.notEqual(clearedAgain.archived_to, cleared.archived_to);
-  assert.equal(fs.existsSync(path.join(boardsDir, clearedAgain.archived_to)), true);
-  assert.equal(fs.existsSync(path.join(boardsDir, cleared.archived_to)), true);
-
-  // Archives are ignored by board discovery and clearing drops invite-only access.
-  const clearedSes = "ses_ClearSession00000000000X";
-  await appendEntry(clearedSes, { from: clearedSes, text: "temp", addMembers: [THIRD] });
-  const before = listBoardsForMember(THIRD);
-  assert.ok(before.rooms.some((r) => r.id === clearedSes));
-  const sesCleared = await clearRoom(clearedSes);
-  assert.equal(sesCleared.room, clearedSes);
-  assert.match(sesCleared.archived_to, /^ses_ClearSession00000000000X\.archive-\d{8}T\d{6}Z(?:-\d+)?\.jsonl$/);
-  const after = listBoardsForMember(THIRD);
-  assert.equal(after.rooms.some((r) => r.id === clearedSes), false);
-  assert.deepEqual(getBoardInfo(clearedSes), {
-    room: clearedSes,
-    exists: false,
-    entries: [],
-    members: [clearedSes],
-    last_id: 0,
-    updated_at: null,
+  const second = await appendDm(DM_B, DM_A, {
+    from: "agentB",
+    from_root: DM_B,
+    to: "agentA",
+    to_root: DM_A,
+    label: "  ",
+    text: "hello A",
   });
+  assert.equal(second.id, 2);
+  assert.equal(second.from_root, DM_B);
+  assert.equal(second.to_root, DM_A);
+  assert.equal("label" in second, false);
+
+  const fromA = readDm(DM_A, DM_B);
+  const fromB = readDm(DM_B, DM_A);
+  assert.equal(fromA.peer, DM_B);
+  assert.equal(fromB.peer, DM_A);
+  assert.equal(fromA.thread_id, dmThreadId(DM_A, DM_B));
+  assert.equal(fromB.thread_id, fromA.thread_id);
+  assert.deepEqual(fromA.entries.map((e) => e.id), [1, 2]);
+  assert.deepEqual(fromB.entries, fromA.entries);
+  assert.equal(fromA.total, 2);
+  assert.equal(fromA.last_id, 2);
+  assert.equal(fromB.last_id, 2);
+  assert.equal(fs.existsSync(dmFilePath(DM_A, DM_B)), true);
+
+  const windowed = readDm(DM_A, DM_B, { since_id: 1, limit: 1 });
+  assert.deepEqual(windowed.entries.map((e) => e.id), [2]);
+  assert.equal(windowed.total, 1);
+  assert.equal(windowed.last_id, 2);
+
+  const third = await appendDm(DM_A, DM_B, { from: "x", to: "y", text: "defaults" });
+  assert.equal(third.id, 3);
+  assert.equal(third.from_root, DM_A);
+  assert.equal(third.to_root, DM_B);
+
+  await assert.rejects(appendDm(DM_A, DM_B, { text: "" }), /non-empty/);
 });
 
-test("BoardRpc exposes the private-board RPC schema", () => {
+test("listDmThreads isolates pairs and sorts newest first", async () => {
+  await appendDm(DM_A, DM_B, { from: "a", from_root: DM_A, to: "b", to_root: DM_B, text: "secret A-B" });
+  await sleep(15);
+
+  assert.deepEqual(listDmThreads(DM_C), { root_session_id: DM_C, threads: [] });
+  assert.deepEqual(listDmThreads(DM_D), { root_session_id: DM_D, threads: [] });
+
+  await appendDm(DM_A, DM_C, { from: "a", from_root: DM_A, to: "c", to_root: DM_C, text: "hello C" });
+  await sleep(15);
+  await appendDm(DM_C, DM_B, { from: "c", from_root: DM_C, to: "b", to_root: DM_B, text: "hey B" });
+
+  const threadsA = listDmThreads(DM_A);
+  assert.equal(threadsA.root_session_id, DM_A);
+  assert.deepEqual(threadsA.threads.map((t) => t.peer), [DM_C, DM_B]);
+  assert.equal(threadsA.threads[0].count, 1);
+  assert.equal(threadsA.threads[0].last_id, 1);
+  assert.equal(threadsA.threads[0].last_text, "hello C");
+  assert.equal(typeof threadsA.threads[0].updated_at, "string");
+  assert.ok(threadsA.threads[0].updated_at > threadsA.threads[1].updated_at);
+  assert.equal(threadsA.threads[1].last_text, "secret A-B");
+
+  const threadsB = listDmThreads(DM_B);
+  assert.deepEqual(threadsB.threads.map((t) => t.peer), [DM_C, DM_A]);
+  assert.deepEqual(threadsB.threads.map((t) => t.last_text), ["hey B", "secret A-B"]);
+
+  const threadsC = listDmThreads(DM_C);
+  assert.deepEqual(threadsC.threads.map((t) => t.peer), [DM_B, DM_A]);
+  assert.deepEqual(threadsC.threads.map((t) => t.last_text), ["hey B", "hello C"]);
+  assert.ok(!threadsC.threads.some((t) => t.last_text === "secret A-B"));
+
+  assert.deepEqual(listDmThreads(DM_D).threads, []);
+  assert.deepEqual(listDmThreads(""), { root_session_id: "", threads: [] });
+  assert.deepEqual(listDmThreads(null), { root_session_id: "", threads: [] });
+});
+
+test("clearDm archives the thread and removes it from listDmThreads", async () => {
+  const E = "ses_dmEcho00000000000000E5";
+  const F = "ses_dmFoxtrot00000000000F6";
+  await appendDm(E, F, { from: "e", from_root: E, to: "f", to_root: F, text: "ping" });
+  await appendDm(F, E, { from: "f", from_root: F, to: "e", to_root: E, text: "pong" });
+  assert.equal(listDmThreads(E).threads.length, 1);
+  assert.equal(listDmThreads(F).threads.length, 1);
+
+  const cleared = await clearDm(E, F);
+  assert.equal(cleared.peer, F);
+  assert.ok(cleared.archived_to.startsWith(`${dmThreadId(E, F)}.archive-`));
+  assert.match(cleared.archived_to, /^dm--.+--.+\.archive-\d{8}T\d{6}Z(?:-\d+)?\.jsonl$/);
+  assert.equal(fs.existsSync(dmFilePath(E, F)), false);
+  assert.equal(fs.existsSync(dmFilePath(F, E)), false);
+  const archived = fs.readFileSync(path.join(boardsDir, cleared.archived_to), "utf8");
+  assert.equal(archived.trim().split("\n").length, 2);
+
+  assert.deepEqual(readDm(E, F).entries, []);
+  assert.equal(readDm(E, F).last_id, 0);
+  assert.deepEqual(listDmThreads(E).threads, []);
+  assert.deepEqual(listDmThreads(F).threads, []);
+
+  const clearAgain = await clearDm(F, E);
+  assert.equal(clearAgain.peer, E);
+  assert.equal(clearAgain.archived_to, null);
+
+  const next = await appendDm(E, F, { from: "e", to: "f", text: "again" });
+  assert.equal(next.id, 1);
+  assert.equal(next.from_root, E);
+  assert.equal(next.to_root, F);
+});
+
+test("BoardRpc exposes the private swarm board + DM RPC schema", () => {
   assert.equal(BoardRpcDefault, BoardRpc);
   assert.equal(BoardRpc.id, "board");
-  assert.deepEqual(Object.keys(BoardRpc.methods), ["list_rooms", "read", "post", "clear"]);
-  assert.deepEqual(BoardRpc.methods.list_rooms.input.properties, { session_id: { type: "string" } });
-  assert.deepEqual(BoardRpc.methods.list_rooms.output.required, [
-    "root_session_id",
-    "default_room",
-    "recommended_room",
-    "rooms",
+  assert.deepEqual(Object.keys(BoardRpc.methods).sort(), [
+    "board_clear",
+    "board_post",
+    "board_read",
+    "dm_clear",
+    "dm_list",
+    "dm_read",
+    "dm_send",
   ]);
-  assert.deepEqual(BoardRpc.methods.read.input.properties.session_id, { type: "string" });
-  assert.deepEqual(BoardRpc.methods.read.output.required, ["room", "entries", "total", "last_id", "members"]);
-  assert.deepEqual(BoardRpc.methods.post.input.required, ["text"]);
-  assert.deepEqual(BoardRpc.methods.post.output.required, ["room", "entry", "members", "notified"]);
-  assert.deepEqual(BoardRpc.methods.clear.output.required, ["room", "archived_to"]);
-  assert.deepEqual(BoardRpc.events.posted.schema.required, ["room", "entry", "members"]);
-  assert.deepEqual(BoardRpc.events.cleared.schema.required, ["room", "archived_to"]);
+  assert.deepEqual(Object.keys(BoardRpc.events).sort(), [
+    "board_cleared",
+    "board_posted",
+    "dm_cleared",
+    "dm_posted",
+  ]);
+
+  const expectedRequired = {
+    board_read: { input: [], output: ["root_session_id", "entries", "total", "last_id"] },
+    board_post: { input: ["text"], output: ["root_session_id", "entry"] },
+    board_clear: { input: [], output: ["root_session_id", "archived_to"] },
+    dm_list: { input: [], output: ["root_session_id", "threads"] },
+    dm_read: { input: ["peer"], output: ["peer", "thread_id", "entries", "total", "last_id"] },
+    dm_send: { input: ["to", "text"], output: ["peer", "entry", "delivered"] },
+    dm_clear: { input: ["peer"], output: ["peer", "archived_to"] },
+  };
+  for (const [name, expected] of Object.entries(expectedRequired)) {
+    for (const side of ["input", "output"]) {
+      const schema = BoardRpc.methods[name][side];
+      assert.equal(schema.type, "object", `${name}.${side}`);
+      assert.equal(schema.additionalProperties, false, `${name}.${side}`);
+      assert.ok(schema.properties && typeof schema.properties === "object", `${name}.${side}.properties`);
+      assert.deepEqual(schema.required ?? [], expected[side], `${name}.${side}.required`);
+      for (const key of expected[side]) assert.ok(schema.properties[key], `${name}.${side}.${key}`);
+    }
+  }
+  assert.deepEqual(BoardRpc.methods.dm_send.output.properties.error, { type: ["string", "null"] });
+  assert.equal(BoardRpc.methods.board_read.output.properties.entries.items.type, "object");
+  assert.equal(BoardRpc.methods.dm_list.output.properties.threads.items.type, "object");
+
+  const expectedEventRequired = {
+    board_posted: ["root_session_id", "entry"],
+    board_cleared: ["root_session_id", "archived_to"],
+    dm_posted: ["from_root", "to_root", "entry"],
+    dm_cleared: ["peer_a", "peer_b", "archived_to"],
+  };
+  for (const [name, required] of Object.entries(expectedEventRequired)) {
+    const schema = BoardRpc.events[name].schema;
+    assert.equal(schema.type, "object");
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, required);
+    for (const key of required) assert.ok(schema.properties[key]);
+  }
 });

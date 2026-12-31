@@ -2,7 +2,50 @@
 export const BoardRpc = {
   id: "board",
   methods: {
-    list_rooms: {
+    board_read: {
+      input: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          since_id: { type: "number" },
+          limit: { type: "number" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          root_session_id: { type: "string" },
+          entries: { type: "array", items: { type: "object" } },
+          total: { type: "number" },
+          last_id: { type: "number" },
+        },
+        required: ["root_session_id", "entries", "total", "last_id"],
+        additionalProperties: false,
+      },
+    },
+    board_post: {
+      input: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          text: { type: "string" },
+          label: { type: "string" },
+        },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          root_session_id: { type: "string" },
+          entry: { type: "object" },
+        },
+        required: ["root_session_id", "entry"],
+        additionalProperties: false,
+      },
+    },
+    board_clear: {
       input: {
         type: "object",
         properties: {
@@ -14,107 +57,144 @@ export const BoardRpc = {
         type: "object",
         properties: {
           root_session_id: { type: "string" },
-          default_room: { type: "string" },
-          recommended_room: { type: "string" },
-          rooms: { type: "array", items: { type: "object" } },
+          archived_to: { type: ["string", "null"] },
         },
-        required: ["root_session_id", "default_room", "recommended_room", "rooms"],
+        required: ["root_session_id", "archived_to"],
         additionalProperties: false,
       },
     },
-    read: {
+    dm_list: {
       input: {
         type: "object",
         properties: {
           session_id: { type: "string" },
-          room: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          root_session_id: { type: "string" },
+          threads: { type: "array", items: { type: "object" } },
+        },
+        required: ["root_session_id", "threads"],
+        additionalProperties: false,
+      },
+    },
+    dm_read: {
+      input: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          peer: { type: "string" },
           since_id: { type: "number" },
           limit: { type: "number" },
         },
+        required: ["peer"],
         additionalProperties: false,
       },
       output: {
         type: "object",
         properties: {
-          room: { type: "string" },
+          peer: { type: "string" },
+          thread_id: { type: "string" },
           entries: { type: "array", items: { type: "object" } },
           total: { type: "number" },
           last_id: { type: "number" },
-          members: { type: "array", items: { type: "string" } },
         },
-        required: ["room", "entries", "total", "last_id", "members"],
+        required: ["peer", "thread_id", "entries", "total", "last_id"],
         additionalProperties: false,
       },
     },
-    post: {
+    dm_send: {
       input: {
         type: "object",
         properties: {
           session_id: { type: "string" },
-          room: { type: "string" },
+          to: { type: "string" },
           text: { type: "string" },
           label: { type: "string" },
-          mentions: { type: "array", items: { type: "string" } },
-          notify: { type: "boolean" },
         },
-        required: ["text"],
+        required: ["to", "text"],
         additionalProperties: false,
       },
       output: {
         type: "object",
         properties: {
-          room: { type: "string" },
+          peer: { type: "string" },
           entry: { type: "object" },
-          members: { type: "array", items: { type: "string" } },
-          invited: { type: "array", items: { type: "string" } },
-          notified: { type: "array", items: { type: "string" } },
-          notify_errors: { type: "array", items: { type: "string" } },
+          delivered: { type: "boolean" },
+          error: { type: ["string", "null"] },
         },
-        required: ["room", "entry", "members", "notified"],
+        required: ["peer", "entry", "delivered"],
         additionalProperties: false,
       },
     },
-    clear: {
+    dm_clear: {
       input: {
         type: "object",
         properties: {
           session_id: { type: "string" },
-          room: { type: "string" },
+          peer: { type: "string" },
         },
+        required: ["peer"],
         additionalProperties: false,
       },
       output: {
         type: "object",
         properties: {
-          room: { type: "string" },
+          peer: { type: "string" },
           archived_to: { type: ["string", "null"] },
         },
-        required: ["room", "archived_to"],
+        required: ["peer", "archived_to"],
         additionalProperties: false,
       },
     },
   },
   events: {
-    posted: {
+    board_posted: {
       schema: {
         type: "object",
         properties: {
-          room: { type: "string" },
+          root_session_id: { type: "string" },
           entry: { type: "object" },
-          members: { type: "array", items: { type: "string" } },
         },
-        required: ["room", "entry", "members"],
+        required: ["root_session_id", "entry"],
         additionalProperties: false,
       },
     },
-    cleared: {
+    board_cleared: {
       schema: {
         type: "object",
         properties: {
-          room: { type: "string" },
+          root_session_id: { type: "string" },
           archived_to: { type: ["string", "null"] },
         },
-        required: ["room", "archived_to"],
+        required: ["root_session_id", "archived_to"],
+        additionalProperties: false,
+      },
+    },
+    dm_posted: {
+      schema: {
+        type: "object",
+        properties: {
+          from_root: { type: "string" },
+          to_root: { type: "string" },
+          entry: { type: "object" },
+        },
+        required: ["from_root", "to_root", "entry"],
+        additionalProperties: false,
+      },
+    },
+    dm_cleared: {
+      schema: {
+        type: "object",
+        properties: {
+          peer_a: { type: "string" },
+          peer_b: { type: "string" },
+          archived_to: { type: ["string", "null"] },
+        },
+        required: ["peer_a", "peer_b", "archived_to"],
         additionalProperties: false,
       },
     },

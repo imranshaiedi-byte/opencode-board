@@ -1,24 +1,23 @@
 import {
-  sanitizeRoom,
   normalizeSessionRef,
-  parseMentions,
   shortSession,
-  formatEntries,
-  getBoardInfo,
-  isMember,
-  listBoardsForMember,
-  readRoom,
-  appendEntry,
-  clearRoom,
+  formatBoardEntries,
+  readBoard,
+  appendBoard,
+  clearBoard,
+  listDmThreads,
+  readDm,
+  appendDm,
+  clearDm,
 } from "./store.js";
 import { BoardRpc } from "./rpc.js";
 
 const RECENT_WINDOW_MS = 5 * 60 * 1000;
 
 const BOARD_INSTRUCTIONS = [
-  "## Shared Board (`board_post` / `board_read`)",
-  "- Each session tree has its own private board. Solo work: ignore it. Parallel subagents: stay quiet (`notify: false`), post only material coordination updates, and call `board_read` when a `[board...]` notice appears or before shared edits.",
-  "- Cross-session: pass `mentions` (e.g. from `@session:ses_...`) + `notify: true` to invite another session into this board and wake it with a 1-line nudge. Never reply to pure acknowledgments.",
+  "## Swarm Board (`board_post` / `board_read`) & Cross-Session DMs (`session_send`)",
+  "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, decisions, or blockers with `board_post` and call `board_read` when a `[board: ...]` notice appears or before shared edits.",
+  "- Cross-session: use `session_send({ to, text })` to message another session directly (e.g. from `@session:ses_...`). Never reply to pure acknowledgments.",
 ].join("\n");
 
 export default {
@@ -29,9 +28,11 @@ export default {
     const sessionCursor = new Map();
     const lastNotifiedId = new Map();
     let rpcReg;
+    let toolReg;
+    let toolHookReg;
+    let contextReg;
 
     const norm = (value) => (value == null ? "" : normalizeSessionRef(value));
-    const cursorKey = (sessionID, room) => `${sessionID}:${room}`;
 
     const resolveRootSession = async (sessionID) => {
       const id = norm(sessionID);
@@ -70,57 +71,39 @@ export default {
       return cur;
     };
 
-    const normalizeMentions = (mentions, text, autoParseFromText = false) => {
-      const out = [];
-      const seen = new Set();
-      const add = (raw) => {
-        if (typeof raw !== "string") return;
-        const id = norm(raw);
-        if (id && !seen.has(id)) {
-          seen.add(id);
-          out.push(id);
-        }
-      };
-      if (Array.isArray(mentions)) for (const mention of mentions) add(mention);
-      if (autoParseFromText) for (const mention of parseMentions(text || "")) add(mention);
-      return out;
-    };
-
-    const resolveAccessibleRoom = (requestedRoom, callerRoot, { allowCreateCustom = false } = {}) => {
-      if (!requestedRoom) {
-        if (!callerRoot) throw new Error("No active session");
-        return sanitizeRoom(callerRoot);
+    const sessionTitle = async (sessionID) => {
+      try {
+        const info = await plugin.session?.get?.({ sessionID });
+        const title = info?.title ?? info?.data?.title;
+        return typeof title === "string" ? title.trim() : "";
+      } catch {
+        return "";
       }
-      const room = sanitizeRoom(requestedRoom);
-      const info = getBoardInfo(room);
-      if (isMember(info, callerRoot)) return room;
-      if (allowCreateCustom && !room.startsWith("ses_") && !info.exists) return room;
-      throw new Error("Board not found");
     };
 
-    const seedCursor = (sessionID, room, entries) => {
+    const seedCursor = (sessionID, entries) => {
       const cutoff = Date.now() - RECENT_WINDOW_MS;
       let cursor = 0;
       for (const entry of entries) {
         const ts = Date.parse(entry.ts);
         if (!Number.isNaN(ts) && ts < cutoff && entry.id > cursor) cursor = entry.id;
       }
-      sessionCursor.set(cursorKey(sessionID, room), cursor);
+      sessionCursor.set(sessionID, cursor);
       return cursor;
     };
 
-    const markRead = (sessionID, room, lastId) => {
+    const markRead = (sessionID, lastId) => {
       if (!sessionID) return;
-      const key = cursorKey(sessionID, room);
-      sessionCursor.set(key, lastId);
-      lastNotifiedId.set(key, lastId);
+      sessionCursor.set(sessionID, lastId);
+      lastNotifiedId.set(sessionID, lastId);
     };
 
-    const resetCursors = (room) => {
-      const suffix = `:${room}`;
+    const resetCursors = (root) => {
+      if (!root) return;
+      const inTree = (sessionID) => sessionID === root || rootCache.get(sessionID) === root;
       for (const map of [sessionCursor, lastNotifiedId]) {
-        for (const key of map.keys()) {
-          if (key.endsWith(suffix)) map.delete(key);
+        for (const key of [...map.keys()]) {
+          if (inTree(key)) map.delete(key);
         }
       }
     };
@@ -133,115 +116,133 @@ export default {
       }
     };
 
-    const dispatchWakeups = async (room, entry, notify) => {
-      const result = { notified: [], notify_errors: [] };
-      if (!notify || !entry.mentions?.length) return result;
-
-      const sender = entry.label || shortSession(entry.from);
-      const nudge = `[board #${entry.id}] from ${sender} — call board_read(since_id: ${entry.id - 1}, room: "${room}")`;
-      const delivery = entry.from === "human" ? "steer" : "queue";
-
-      for (const target of entry.mentions) {
-        if (target === entry.from) continue;
-        try {
-          await plugin.session.prompt({ sessionID: target, text: nudge, delivery });
-          result.notified.push(target);
-        } catch (err) {
-          result.notify_errors.push(`${target}: ${err?.message || String(err)}`);
-        }
-      }
-      return result;
-    };
-
-    const postAndBroadcast = async (room, { from, callerRoot, label, text, mentions, notify }) => {
-      const addMembers = callerRoot ? [callerRoot] : [];
-      for (const mention of mentions) {
-        const root = await resolveRootSession(mention);
-        if (root) addMembers.push(root);
+    const sendDm = async ({ from, callerRoot, to, label, text, delivery }) => {
+      const target = normalizeSessionRef(to);
+      if (!target) throw new Error("Target session ID is required");
+      if (!callerRoot) throw new Error("No active session");
+      if (target === from) throw new Error("Cannot send a DM to yourself");
+      const toRoot = await resolveRootSession(target);
+      if (toRoot === callerRoot) {
+        throw new Error("Target is in your own session tree; use board_post instead");
       }
 
-      const { entry, members, invited } = await appendEntry(room, {
+      const entry = await appendDm(callerRoot, toRoot, {
         from,
+        from_root: callerRoot,
+        to: target,
+        to_root: toRoot,
         label,
         text,
-        mentions,
-        addMembers,
       });
-      await emitEvent("posted", { room, entry, members });
-      const { notified, notify_errors } = await dispatchWakeups(room, entry, notify);
-      return { room, entry, members, invited, notified, notify_errors };
+      await emitEvent("dm_posted", { from_root: callerRoot, to_root: toRoot, entry });
+
+      let promptText;
+      if (from === "human") {
+        const sender = label || "you";
+        promptText = `[DM from ${sender} (via @session:${callerRoot})]: ${entry.text}`;
+      } else {
+        const title = await sessionTitle(callerRoot);
+        const sender = title || label || shortSession(from);
+        promptText = `[DM from ${sender} (@session:${from})]: ${entry.text}`;
+      }
+
+      let delivered = false;
+      let error = null;
+      try {
+        await plugin.session.prompt({ sessionID: target, text: promptText, delivery });
+        delivered = true;
+      } catch (err) {
+        error = err?.message || String(err);
+      }
+      return { peer: toRoot, entry, delivered, error };
     };
 
-    const callerRootFrom = async (input) =>
+    const callerRootFrom = async (input = {}) =>
       input?.session_id ? await resolveRootSession(input.session_id) : "";
 
     rpcReg = await plugin.rpc.register(BoardRpc, {
-      list_rooms: async (input = {}) => {
+      board_read: async (input = {}) => {
         const callerRoot = await callerRootFrom(input);
-        return listBoardsForMember(callerRoot);
-      },
-
-      read: async (input = {}) => {
-        const callerRoot = await callerRootFrom(input);
-        const room = resolveAccessibleRoom(input.room, callerRoot);
-        const res = readRoom(room, {
+        if (!callerRoot) return { root_session_id: "", entries: [], total: 0, last_id: 0 };
+        return readBoard(callerRoot, {
           since_id: input.since_id,
-          limit: input.limit ?? 100,
+          limit: input.limit ?? 200,
         });
-        return {
-          room: res.room,
-          entries: res.entries,
-          total: res.total,
-          last_id: res.last_id,
-          members: res.members,
-        };
       },
 
-      post: async (input = {}) => {
+      board_post: async (input = {}) => {
         const callerRoot = await callerRootFrom(input);
-        const room = resolveAccessibleRoom(input.room, callerRoot, { allowCreateCustom: true });
-        const text = input.text ?? "";
-        const mentions = normalizeMentions(input.mentions, text, true);
-        const notify = input.notify ?? mentions.length > 0;
-        return postAndBroadcast(room, {
+        if (!callerRoot) throw new Error("No active session");
+        const entry = await appendBoard(callerRoot, {
+          from: "human",
+          label: input.label || "you",
+          text: input.text,
+        });
+        await emitEvent("board_posted", { root_session_id: callerRoot, entry });
+        return { root_session_id: callerRoot, entry };
+      },
+
+      board_clear: async (input = {}) => {
+        const callerRoot = await callerRootFrom(input);
+        if (!callerRoot) throw new Error("No active session");
+        const res = await clearBoard(callerRoot);
+        resetCursors(callerRoot);
+        await emitEvent("board_cleared", res);
+        return res;
+      },
+
+      dm_list: async (input = {}) => {
+        const callerRoot = await callerRootFrom(input);
+        return listDmThreads(callerRoot);
+      },
+
+      dm_read: async (input = {}) => {
+        const callerRoot = await callerRootFrom(input);
+        const peerRoot = await resolveRootSession(input.peer);
+        if (!callerRoot) throw new Error("No active session");
+        if (!peerRoot) throw new Error("Target session ID is required");
+        return readDm(callerRoot, peerRoot, {
+          since_id: input.since_id,
+          limit: input.limit ?? 200,
+        });
+      },
+
+      dm_send: async (input = {}) => {
+        const callerRoot = await callerRootFrom(input);
+        return sendDm({
           from: "human",
           callerRoot,
+          to: input.to,
           label: input.label || "you",
-          text,
-          mentions,
-          notify,
+          text: input.text,
+          delivery: "steer",
         });
       },
 
-      clear: async (input = {}) => {
+      dm_clear: async (input = {}) => {
         const callerRoot = await callerRootFrom(input);
-        const room = resolveAccessibleRoom(input.room, callerRoot);
-        const res = await clearRoom(room);
-        resetCursors(res.room);
-        await emitEvent("cleared", res);
+        const peerRoot = await resolveRootSession(input.peer);
+        const res = await clearDm(callerRoot, peerRoot);
+        await emitEvent("dm_cleared", {
+          peer_a: callerRoot,
+          peer_b: peerRoot,
+          archived_to: res.archived_to,
+        });
         return res;
       },
     });
 
-    const toolReg = await plugin.tool.transform((editor) => {
+    toolReg = await plugin.tool.transform((editor) => {
       editor.add({
         name: "board_post",
-        description:
-          "Post a concise coordination message to your session tree's private board or a shared board. Quiet by default (notify: false); pass mentions (e.g. @session:ses_...) with notify: true only when another session must wake up and act.",
+        description: "Post a concise coordination update to this session tree's private swarm board.",
         input: {
           type: "object",
           properties: {
             text: { type: "string", description: "Message text." },
-            label: { type: "string", description: "Optional short sender label." },
-            mentions: {
-              type: "array",
-              items: { type: "string" },
-              description: "Session IDs or @session:ses_... mentions.",
-            },
-            notify: { type: "boolean", default: false, description: "Wake mentioned sessions." },
-            room: {
+            label: {
               type: "string",
-              description: "Optional room name; defaults to your session tree's board.",
+              description: "Optional short sender label (e.g. backend, qa).",
             },
           },
           required: ["text"],
@@ -249,117 +250,127 @@ export default {
         },
         execute: async (input = {}, toolContext = {}) => {
           const callerRoot = await resolveRootSession(toolContext.sessionID);
-          const room = resolveAccessibleRoom(input.room, callerRoot, { allowCreateCustom: true });
-          const mentions = normalizeMentions(input.mentions, input.text, true);
-          const notify = input.notify === true;
-          const { entry, invited, notified, notify_errors } = await postAndBroadcast(room, {
+          if (!callerRoot) throw new Error("No active session");
+          const entry = await appendBoard(callerRoot, {
             from: toolContext.sessionID,
-            callerRoot,
             label: input.label,
             text: input.text,
-            mentions,
-            notify,
           });
-          let content = `Posted #${entry.id} to ${room}`;
-          const newlyInvited = (invited || []).filter((id) => id !== callerRoot);
-          if (newlyInvited.length) content += `, invited: ${newlyInvited.join(", ")}`;
-          if (notified.length) content += `, nudged: ${notified.join(", ")}`;
-          if (notify_errors.length) content += `, notify_errors: ${notify_errors.join("; ")}`;
-          return { content };
+          await emitEvent("board_posted", { root_session_id: callerRoot, entry });
+          return { content: `Posted #${entry.id}` };
         },
       });
 
       editor.add({
         name: "board_read",
-        description: "Read recent messages from your private board or a shared board you belong to.",
+        description: "Read recent messages from this session tree's private swarm board.",
         input: {
           type: "object",
           properties: {
             since_id: { type: "number", description: "Only entries with a higher id." },
             limit: { type: "number", default: 30, description: "Maximum entries to return." },
-            room: { type: "string", description: "Optional room name; defaults to your board." },
           },
           additionalProperties: false,
         },
         execute: async (input = {}, toolContext = {}) => {
           const callerRoot = await resolveRootSession(toolContext.sessionID);
-          const room = resolveAccessibleRoom(input.room, callerRoot);
-          const res = readRoom(room, {
+          if (!callerRoot) throw new Error("No active session");
+          const res = readBoard(callerRoot, {
             since_id: input.since_id,
             limit: input.limit ?? 30,
           });
-          markRead(toolContext.sessionID, res.room, res.last_id);
+          markRead(toolContext.sessionID, res.last_id);
           return {
-            content: `[board:${res.room} last_id=${res.last_id} showing=${res.entries.length}/${res.total}]\n${formatEntries(res.entries)}`,
+            content: `[board last_id=${res.last_id} showing=${res.entries.length}/${res.total}]\n${formatBoardEntries(res.entries)}`,
           };
         },
       });
 
       editor.add({
         name: "board_clear",
-        description: "Archive a board room JSONL file and reset it.",
+        description: "Archive and reset this session tree's private swarm board.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        execute: async (input = {}, toolContext = {}) => {
+          const callerRoot = await resolveRootSession(toolContext.sessionID);
+          if (!callerRoot) throw new Error("No active session");
+          const res = await clearBoard(callerRoot);
+          resetCursors(callerRoot);
+          await emitEvent("board_cleared", res);
+          return {
+            content: res.archived_to
+              ? `Cleared board (archived to ${res.archived_to})`
+              : "Board was already empty",
+          };
+        },
+      });
+
+      editor.add({
+        name: "session_send",
+        description:
+          "Send a direct message to another session (e.g. from @session:ses_...). Queued by default; set steer: true only for urgent interruptions.",
         input: {
           type: "object",
           properties: {
-            room: { type: "string", description: "Optional room name; defaults to your board." },
+            to: {
+              type: "string",
+              description: "Target session ID or @session:ses_... reference.",
+            },
+            text: { type: "string", description: "Concise direct message text." },
+            steer: {
+              type: "boolean",
+              default: false,
+              description: "Interrupt target mid-turn instead of queuing.",
+            },
           },
+          required: ["to", "text"],
           additionalProperties: false,
         },
         execute: async (input = {}, toolContext = {}) => {
           const callerRoot = await resolveRootSession(toolContext.sessionID);
-          const room = resolveAccessibleRoom(input.room, callerRoot);
-          const res = await clearRoom(room);
-          resetCursors(res.room);
-          await emitEvent("cleared", res);
+          const res = await sendDm({
+            from: toolContext.sessionID,
+            callerRoot,
+            to: input.to,
+            text: input.text,
+            delivery: input.steer === true ? "steer" : "queue",
+          });
           return {
-            content: res.archived_to
-              ? `Cleared ${res.room} (archived to ${res.archived_to})`
-              : `Board ${res.room} was already empty`,
+            content: res.delivered
+              ? `Sent DM #${res.entry.id} to ${res.entry.to}`
+              : `Logged DM #${res.entry.id} to ${res.entry.to}, delivery failed: ${res.error}`,
           };
         },
       });
     });
 
     // Passive activity notice: append a 1-line hint when peers post mid-task.
-    const toolHookReg =
+    toolHookReg =
       typeof plugin.tool?.hook === "function"
         ? await plugin.tool.hook("execute.after", async (event) => {
             if (
               event.status !== "completed" ||
               event.codemode ||
               !event.sessionID ||
-              String(event.tool || "").startsWith("board_")
+              /^(?:board_|session_send$)/.test(String(event.tool || ""))
             ) {
               return;
             }
             const callerRoot = await resolveRootSession(event.sessionID);
             if (!callerRoot) return;
-            const { rooms } = listBoardsForMember(callerRoot);
-            const notices = [];
+            const res = readBoard(callerRoot, { limit: 200 });
+            if (!res.entries.length) return;
+            const cursor = sessionCursor.has(event.sessionID)
+              ? sessionCursor.get(event.sessionID)
+              : seedCursor(event.sessionID, res.entries);
+            const unread = res.entries.filter(
+              (e) => e.id > cursor && e.from !== event.sessionID,
+            );
+            if (!unread.length) return;
+            const newestId = unread[unread.length - 1].id;
+            if (newestId <= (lastNotifiedId.get(event.sessionID) ?? 0)) return;
+            lastNotifiedId.set(event.sessionID, newestId);
 
-            for (const board of rooms || []) {
-              if (!board?.id || !(board.last_id > 0)) continue;
-              const res = readRoom(board.id, { limit: 200 });
-              if (!res.entries.length) continue;
-              const key = cursorKey(event.sessionID, board.id);
-              const cursor = sessionCursor.has(key)
-                ? sessionCursor.get(key)
-                : seedCursor(event.sessionID, board.id, res.entries);
-              const unread = res.entries.filter((e) => e.id > cursor && e.from !== event.sessionID);
-              if (!unread.length) continue;
-              const newestId = unread[unread.length - 1].id;
-              if (newestId <= (lastNotifiedId.get(key) ?? 0)) continue;
-              lastNotifiedId.set(key, newestId);
-
-              notices.push(
-                board.own
-                  ? `[board: ${unread.length} new — call board_read(since_id: ${cursor})]`
-                  : `[board:${board.id}: ${unread.length} new — call board_read(since_id: ${cursor}, room: "${board.id}")]`,
-              );
-            }
-
-            if (!notices.length) return;
-            const notice = notices.join("\n");
+            const notice = `[board: ${unread.length} new — call board_read(since_id: ${cursor})]`;
             if (typeof event.result?.content === "string") {
               event.result = {
                 ...event.result,
@@ -374,7 +385,7 @@ export default {
           })
         : null;
 
-    const contextReg =
+    contextReg =
       typeof plugin.session?.hook === "function"
         ? await plugin.session.hook("context", (event) => {
             event.system.push({ type: "text", text: BOARD_INSTRUCTIONS });

@@ -62,6 +62,7 @@ function avatarInitial(name) {
 function isGroupedWithPrev(prev, curr) {
   if (!prev || !curr) return false;
   if (String(prev.from || "") !== String(curr.from || "")) return false;
+  if (String(prev.from_root || "") !== String(curr.from_root || "")) return false;
   if (String(prev.label || "") !== String(curr.label || "")) return false;
   if (Array.isArray(curr.mentions) && curr.mentions.length > 0) return false;
   const t1 = Date.parse(prev.ts || "");
@@ -120,12 +121,13 @@ module.exports = plugin.defineWindow((ctx) => {
     lastSessionId: "",
     lastDirectory: null,
     rootSessionId: "",
-    defaultRoom: "",
-    recommendedRoom: "",
-    selectedRoom: null,
-    rooms: [],
-    entries: [],
-    loadedRoom: "",
+    view: "swarm",
+    userChoseView: false,
+    boardEntries: [],
+    dmThreads: [],
+    selectedPeer: "",
+    dmEntries: [],
+    loadedDmPeer: "",
     loading: false,
     sending: false,
     clearing: false,
@@ -143,10 +145,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return "";
   }
 
-  function activeRoom() {
-    return state.selectedRoom || state.recommendedRoom || state.defaultRoom || "";
-  }
-
   function sessionInfo(id) {
     if (!id || !Sessions || typeof Sessions.Get !== "function") return null;
     try {
@@ -156,19 +154,26 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function roomLabel(meta) {
-    const id = meta && meta.id ? String(meta.id) : "";
-    if (!id) return "";
-    if ((meta && meta.own) || (state.rootSessionId && id === state.rootSessionId)) {
-      return "This session";
-    }
+  function sessionTitleOf(id) {
     const s = sessionInfo(id);
-    if (s) {
-      const title = String(s.title || "").trim() || shortId(id);
-      const repo = folderName(s.directory);
-      return repo ? title + " \u00b7 " + repo : title;
-    }
-    return id.startsWith("ses_") ? shortId(id) : id;
+    return s && s.title ? String(s.title).trim() : "";
+  }
+
+  function peerLabel(peer) {
+    const id = String(peer || "");
+    if (!id) return "";
+    const s = sessionInfo(id);
+    const title = (s && String(s.title || "").trim()) || shortId(id);
+    const repo = s ? folderName(s.directory) : "";
+    return repo ? title + " \u00b7 " + repo : title;
+  }
+
+  function peerShortName(peer) {
+    const id = String(peer || "");
+    if (!id) return "";
+    const title = sessionTitleOf(id);
+    if (title) return title.length > 24 ? title.slice(0, 23) + "\u2026" : title;
+    return shortId(id);
   }
 
   function mentionLabel(id) {
@@ -202,6 +207,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const s = sessionInfo(from);
     const title = s && s.title ? String(s.title).trim() : "";
+    const fromRoot = entry && entry.from_root ? String(entry.from_root) : "";
+    const ownDm = state.view === "dm" && !!fromRoot && fromRoot === state.rootSessionId;
     let tag = from ? shortId(from) : "";
     let tagMono = true;
     if (s && s.parentId) {
@@ -215,6 +222,16 @@ module.exports = plugin.defineWindow((ctx) => {
     if (rawLabel) {
       return {
         name: rawLabel,
+        tag: tag,
+        tagMono: tagMono,
+        isHuman: false,
+        copyableId: from.startsWith("ses_") ? from : "",
+      };
+    }
+    if (ownDm) {
+      const ownName = title || "This session";
+      return {
+        name: ownName.length > 28 ? ownName.slice(0, 27) + "\u2026" : ownName,
         tag: tag,
         tagMono: tagMono,
         isHuman: false,
@@ -275,7 +292,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function boardParticipants(members, entries) {
+  function boardParticipants(entries) {
     const out = [];
     const seen = new Set();
     const labelById = {};
@@ -293,9 +310,8 @@ module.exports = plugin.defineWindow((ctx) => {
       seen.add(id);
       out.push({ id: id, label: labelById[id] || "" });
     };
-    if (Array.isArray(members)) {
-      for (let i = 0; i < members.length; i++) add(members[i]);
-    }
+    add(state.rootSessionId);
+    add(currentSessionId());
     if (Array.isArray(entries)) {
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
@@ -401,7 +417,7 @@ module.exports = plugin.defineWindow((ctx) => {
       anchorKey: "board.members",
       side: "bottom",
       align: "end",
-      label: "Agents on this board",
+      label: "Agents in this session",
       minWidth: 260,
       items: items,
     });
@@ -434,72 +450,60 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
-  function applyEntries(room, list) {
-    const out = Array.isArray(list) ? list.slice() : [];
-    // Keep posts that arrived via live event while the read was in flight.
-    if (state.loadedRoom === room) {
-      for (let i = 0; i < state.entries.length; i++) {
-        const e = state.entries[i];
+  function mergeEntries(fetched, existing) {
+    const out = Array.isArray(fetched) ? fetched.slice() : [];
+    let maxId = 0;
+    for (let i = 0; i < out.length; i++) {
+      const e = out[i];
+      if (e && typeof e.id === "number" && e.id > maxId) maxId = e.id;
+    }
+    if (Array.isArray(existing)) {
+      for (let i = 0; i < existing.length; i++) {
+        const e = existing[i];
         if (!e || e.id == null) continue;
-        if (!out.some((x) => x && x.id === e.id)) out.push(e);
+        if (out.some((x) => x && x.id === e.id)) continue;
+        // Keep live posts that arrived while the read was in flight.
+        if (typeof e.id === "number" && e.id <= maxId) continue;
+        out.push(e);
       }
     }
-    state.entries = out;
-    state.loadedRoom = room;
-    state.scrollToIndex = out.length ? out.length - 1 : null;
+    return out;
   }
 
-  function applyPostedRoom(room, entry, members) {
-    const idx = state.rooms.findIndex((r) => r && r.id === room);
-    const prev = idx >= 0 ? state.rooms[idx] : null;
+  function upsertDmThread(peer, entry) {
+    if (!peer) return;
+    const prev = state.dmThreads.find((t) => t && t.peer === peer) || null;
     const entryId = entry && typeof entry.id === "number" ? entry.id : null;
-    const isNew = entryId != null && (!prev || !(prev.last_id >= entryId));
-    const base = prev || {
-      id: room,
-      own: room === state.rootSessionId,
-      count: 0,
-      last_id: 0,
-      members: [],
-      updated_at: null,
-    };
+    const isNew = entryId == null || !prev || !((prev.last_id || 0) >= entryId);
     const next = {
-      id: room,
-      own: !!base.own,
-      count: (base.count || 0) + (isNew ? 1 : 0),
-      last_id: entryId != null ? Math.max(base.last_id || 0, entryId) : base.last_id || 0,
-      members:
-        Array.isArray(members) && members.length
-          ? members.slice()
-          : Array.isArray(base.members)
-            ? base.members
-            : [],
-      updated_at: entry && entry.ts ? String(entry.ts) : base.updated_at || null,
+      peer: peer,
+      count: (prev && prev.count ? prev.count : 0) + (isNew ? 1 : 0),
+      last_id: entryId != null ? Math.max((prev && prev.last_id) || 0, entryId) : (prev && prev.last_id) || 0,
+      updated_at: entry && entry.ts ? String(entry.ts) : (prev && prev.updated_at) || null,
+      last_text: entry && entry.text != null ? String(entry.text) : (prev && prev.last_text) || "",
     };
-    if (idx >= 0) {
-      const copy = state.rooms.slice();
-      copy[idx] = next;
-      state.rooms = copy;
-    } else {
-      state.rooms = state.rooms.concat([next]);
-    }
+    state.dmThreads = [next].concat(state.dmThreads.filter((t) => t && t.peer !== peer));
   }
 
-  function markRoomCleared(room) {
-    const idx = state.rooms.findIndex((r) => r && r.id === room);
-    if (idx < 0) return;
-    const copy = state.rooms.slice();
-    copy[idx] = Object.assign({}, copy[idx], { count: 0, last_id: 0, members: copy[idx].own ? [room] : [] });
-    state.rooms = copy;
+  function appendDmEntry(entry) {
+    if (!entry) return;
+    if (!state.dmEntries.some((e) => e && e.id === entry.id)) {
+      state.dmEntries = state.dmEntries.concat([entry]);
+    }
+    if (state.view === "dm") {
+      state.scrollToIndex = state.dmEntries.length ? state.dmEntries.length - 1 : null;
+    }
   }
 
   function resetSessionState() {
-    state.selectedRoom = null;
     state.rootSessionId = "";
-    state.defaultRoom = "";
-    state.recommendedRoom = "";
-    state.rooms = [];
-    state.entries = [];
-    state.loadedRoom = "";
+    state.view = "swarm";
+    state.userChoseView = false;
+    state.boardEntries = [];
+    state.dmThreads = [];
+    state.selectedPeer = "";
+    state.dmEntries = [];
+    state.loadedDmPeer = "";
     state.scrollToIndex = null;
     state.error = "";
   }
@@ -510,10 +514,10 @@ module.exports = plugin.defineWindow((ctx) => {
     resetSessionState();
     state.attempt++;
     state.loading = false;
-    runAsync(fetchRoomsAndEntries);
+    runAsync(fetchAll);
   }
 
-  async function fetchRoomsAndEntries() {
+  async function fetchAll() {
     const my = ++state.attempt;
     state.loading = true;
     state.error = "";
@@ -522,41 +526,67 @@ module.exports = plugin.defineWindow((ctx) => {
       const sid = currentSessionId();
       if (!sid || !isLive()) return;
       const opts = rpcOpts();
-      const roomsRes = await Server.RpcAsync("board", "list_rooms", { session_id: sid }, opts);
+      const results = await Promise.all([
+        Server.RpcAsync("board", "board_read", { session_id: sid, limit: ROOM_LIMIT }, opts),
+        Server.RpcAsync("board", "dm_list", { session_id: sid }, opts),
+      ]);
       if (my !== state.attempt) return;
-      if (!roomsRes || !roomsRes.ok) throw new Error(rpcError(roomsRes));
-      const info = unwrapRpc(roomsRes);
-      if (Array.isArray(info.rooms)) state.rooms = info.rooms.slice();
-      if (typeof info.root_session_id === "string") state.rootSessionId = info.root_session_id;
-      if (typeof info.default_room === "string" && info.default_room) {
-        state.defaultRoom = info.default_room;
+      const boardRes = results[0];
+      const dmRes = results[1];
+      if (!boardRes || !boardRes.ok) throw new Error(rpcError(boardRes));
+      if (!dmRes || !dmRes.ok) throw new Error(rpcError(dmRes));
+      const boardInfo = unwrapRpc(boardRes);
+      const dmInfo = unwrapRpc(dmRes);
+      const rootId =
+        (typeof boardInfo.root_session_id === "string" && boardInfo.root_session_id) ||
+        (typeof dmInfo.root_session_id === "string" && dmInfo.root_session_id) ||
+        "";
+      if (rootId) state.rootSessionId = rootId;
+      state.boardEntries = mergeEntries(boardInfo.entries, state.boardEntries);
+      state.dmThreads = Array.isArray(dmInfo.threads)
+        ? dmInfo.threads.filter((t) => t && typeof t.peer === "string" && t.peer)
+        : [];
+
+      const prevSelected = state.selectedPeer;
+      const keepSelected =
+        !!prevSelected && state.dmThreads.some((t) => t && t.peer === prevSelected);
+      const active = keepSelected
+        ? prevSelected
+        : (state.dmThreads[0] && state.dmThreads[0].peer) || "";
+      if (active !== prevSelected) {
+        state.dmEntries = [];
+        state.loadedDmPeer = "";
       }
-      if (typeof info.recommended_room === "string") state.recommendedRoom = info.recommended_room;
-      if (state.selectedRoom && !state.rooms.some((r) => r && r.id === state.selectedRoom)) {
-        state.selectedRoom = null;
+      state.selectedPeer = active;
+
+      if (active) {
+        const dmReadRes = await Server.RpcAsync(
+          "board",
+          "dm_read",
+          { session_id: sid, peer: active, limit: ROOM_LIMIT },
+          opts
+        );
+        if (my !== state.attempt) return;
+        if (!dmReadRes || !dmReadRes.ok) throw new Error(rpcError(dmReadRes));
+        const dmReadInfo = unwrapRpc(dmReadRes);
+        if (active === state.selectedPeer) {
+          state.dmEntries = mergeEntries(dmReadInfo.entries, state.dmEntries);
+          state.loadedDmPeer = active;
+        }
+      } else {
+        state.dmEntries = [];
+        state.loadedDmPeer = "";
       }
-      const room = activeRoom();
-      if (!room) {
-        state.entries = [];
-        state.loadedRoom = "";
-        state.scrollToIndex = null;
-        changed.Fire();
-        return;
+
+      if (!state.userChoseView) {
+        state.view =
+          state.boardEntries.length === 0 && state.dmThreads.length > 0 && active ? "dm" : "swarm";
       }
-      if (state.loadedRoom !== room) {
-        state.entries = [];
-        state.scrollToIndex = null;
-        changed.Fire();
+      if (state.view === "dm" && (!active || state.dmThreads.length === 0)) {
+        state.view = "swarm";
       }
-      const readRes = await Server.RpcAsync(
-        "board",
-        "read",
-        { session_id: sid, room, limit: ROOM_LIMIT },
-        opts
-      );
-      if (my !== state.attempt) return;
-      if (!readRes || !readRes.ok) throw new Error(rpcError(readRes));
-      applyEntries(room, unwrapRpc(readRes).entries);
+      const entries = state.view === "dm" ? state.dmEntries : state.boardEntries;
+      state.scrollToIndex = entries.length ? entries.length - 1 : null;
     } catch (e) {
       if (my === state.attempt) state.error = errText(e);
     } finally {
@@ -567,10 +597,10 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  async function reloadEntries() {
-    const room = activeRoom();
+  async function reloadDm() {
+    const peer = state.selectedPeer;
     const sid = currentSessionId();
-    if (!room || !sid || !isLive()) return;
+    if (!peer || !sid || !isLive()) return;
     const my = ++state.attempt;
     state.loading = true;
     state.error = "";
@@ -578,13 +608,19 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       const res = await Server.RpcAsync(
         "board",
-        "read",
-        { session_id: sid, room, limit: ROOM_LIMIT },
+        "dm_read",
+        { session_id: sid, peer, limit: ROOM_LIMIT },
         rpcOpts()
       );
       if (my !== state.attempt) return;
       if (!res || !res.ok) throw new Error(rpcError(res));
-      applyEntries(room, unwrapRpc(res).entries);
+      if (peer !== state.selectedPeer) return;
+      const info = unwrapRpc(res);
+      state.dmEntries = mergeEntries(info.entries, state.dmEntries);
+      state.loadedDmPeer = peer;
+      if (state.view === "dm") {
+        state.scrollToIndex = state.dmEntries.length ? state.dmEntries.length - 1 : null;
+      }
     } catch (e) {
       if (my === state.attempt) state.error = errText(e);
     } finally {
@@ -595,35 +631,39 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  async function refreshRoomsSilently() {
-    const sid = currentSessionId();
-    if (!sid || !isLive()) return;
-    try {
-      const res = await Server.RpcAsync("board", "list_rooms", { session_id: sid }, rpcOpts());
-      if (!res || !res.ok) return;
-      if (sid !== currentSessionId()) return;
-      const info = unwrapRpc(res);
-      if (Array.isArray(info.rooms)) state.rooms = info.rooms.slice();
-      if (typeof info.root_session_id === "string") state.rootSessionId = info.root_session_id;
-      if (typeof info.default_room === "string" && info.default_room) {
-        state.defaultRoom = info.default_room;
+  function switchView(next) {
+    if (next !== "swarm" && next !== "dm") return;
+    if (next === state.view) return;
+    state.view = next;
+    state.userChoseView = true;
+    state.error = "";
+    const entries = next === "dm" ? state.dmEntries : state.boardEntries;
+    state.scrollToIndex = entries.length ? entries.length - 1 : null;
+    changed.Fire();
+    if (next === "dm") {
+      if (!state.selectedPeer && state.dmThreads.length > 0) {
+        state.selectedPeer = state.dmThreads[0].peer;
+        state.loadedDmPeer = "";
+        state.dmEntries = [];
       }
-      if (typeof info.recommended_room === "string") state.recommendedRoom = info.recommended_room;
-      changed.Fire();
-    } catch (_) {
-      // Silent room list refresh: keep the current list if the round trip fails.
+      if (
+        state.selectedPeer &&
+        (state.loadedDmPeer !== state.selectedPeer || state.dmEntries.length === 0)
+      ) {
+        runAsync(reloadDm);
+      }
     }
   }
 
-  function switchRoom(room) {
-    if (!room || room === activeRoom()) return;
-    state.selectedRoom = room;
-    state.entries = [];
-    state.loadedRoom = "";
+  function selectPeer(peer) {
+    if (!peer || peer === state.selectedPeer) return;
+    state.selectedPeer = peer;
+    state.dmEntries = [];
+    state.loadedDmPeer = "";
     state.scrollToIndex = null;
     state.error = "";
     changed.Fire();
-    runAsync(reloadEntries);
+    runAsync(reloadDm);
   }
 
   async function send() {
@@ -636,9 +676,10 @@ module.exports = plugin.defineWindow((ctx) => {
       changed.Fire();
       return;
     }
-    const room = activeRoom();
-    if (!room) {
-      state.error = "No board room available";
+    const inDm = state.view === "dm";
+    const peer = state.selectedPeer;
+    if (inDm && !peer) {
+      state.error = "No conversation selected";
       changed.Fire();
       return;
     }
@@ -646,32 +687,48 @@ module.exports = plugin.defineWindow((ctx) => {
     state.error = "";
     changed.Fire();
     try {
+      if (inDm) {
+        const res = await Server.RpcAsync(
+          "board",
+          "dm_send",
+          { session_id: sid, to: peer, text, label: "you" },
+          rpcOpts()
+        );
+        if (!res || !res.ok) throw new Error(rpcError(res));
+        const json = unwrapRpc(res);
+        if (sid !== currentSessionId()) return;
+        editor.SetText("");
+        const sentPeer = typeof json.peer === "string" && json.peer ? json.peer : peer;
+        if (json.entry) upsertDmThread(sentPeer, json.entry);
+        if (state.selectedPeer === sentPeer) appendDmEntry(json.entry);
+        if (json.delivered === false && json.error) {
+          state.error = "Not delivered: " + String(json.error) + " (message saved in thread)";
+        }
+        changed.Fire();
+        return;
+      }
       const res = await Server.RpcAsync(
         "board",
-        "post",
-        {
-          session_id: sid,
-          room,
-          text,
-          label: "you",
-        },
+        "board_post",
+        { session_id: sid, text, label: "you" },
         rpcOpts()
       );
       if (!res || !res.ok) throw new Error(rpcError(res));
       const json = unwrapRpc(res);
       if (sid !== currentSessionId()) return;
       editor.SetText("");
-      const postedRoom = json.room || room;
-      const members = Array.isArray(json.members) ? json.members : [];
-      applyPostedRoom(postedRoom, json.entry, members);
-      if (
-        postedRoom === activeRoom() &&
-        json.entry &&
-        !state.entries.some((e) => e && e.id === json.entry.id)
-      ) {
-        state.entries = state.entries.concat([json.entry]);
-        state.scrollToIndex = state.entries.length - 1;
+      if (typeof json.root_session_id === "string" && json.root_session_id) {
+        state.rootSessionId = json.root_session_id;
       }
+      if (json.entry) {
+        if (!state.boardEntries.some((e) => e && e.id === json.entry.id)) {
+          state.boardEntries = state.boardEntries.concat([json.entry]);
+        }
+        if (state.view === "swarm") {
+          state.scrollToIndex = state.boardEntries.length ? state.boardEntries.length - 1 : null;
+        }
+      }
+      changed.Fire();
     } catch (e) {
       state.error = errText(e);
     } finally {
@@ -680,23 +737,63 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function afterDmCleared(peer) {
+    state.dmThreads = state.dmThreads.filter((t) => t && t.peer !== peer);
+    if (peer !== state.selectedPeer) return;
+    state.attempt++;
+    state.loading = false;
+    state.dmEntries = [];
+    state.loadedDmPeer = "";
+    state.scrollToIndex = null;
+    const next = state.dmThreads[0] && state.dmThreads[0].peer ? state.dmThreads[0].peer : "";
+    state.selectedPeer = next;
+    if (!next) {
+      state.view = "swarm";
+      state.scrollToIndex = state.boardEntries.length ? state.boardEntries.length - 1 : null;
+    } else if (state.view === "dm") {
+      runAsync(reloadDm);
+    }
+  }
+
   async function archive() {
     if (state.clearing) return;
-    const room = activeRoom();
     const sid = currentSessionId();
-    if (!room || !sid || !isLive()) return;
+    if (!sid || !isLive()) return;
+    const inDm = state.view === "dm";
+    const peer = state.selectedPeer;
+    if (inDm && !peer) return;
     state.clearing = true;
     state.error = "";
     changed.Fire();
     try {
-      const res = await Server.RpcAsync("board", "clear", { session_id: sid, room }, rpcOpts());
-      if (!res || !res.ok) throw new Error(rpcError(res));
-      if (sid === currentSessionId() && room === activeRoom()) {
+      if (inDm) {
+        const res = await Server.RpcAsync(
+          "board",
+          "dm_clear",
+          { session_id: sid, peer },
+          rpcOpts()
+        );
+        if (!res || !res.ok) throw new Error(rpcError(res));
+        if (sid !== currentSessionId()) return;
+        const json = unwrapRpc(res);
+        const clearedPeer = typeof json.peer === "string" && json.peer ? json.peer : peer;
+        afterDmCleared(clearedPeer);
+        if (Toast && typeof Toast.Info === "function") {
+          Toast.Info("Conversation archived");
+        }
+      } else {
+        const res = await Server.RpcAsync(
+          "board",
+          "board_clear",
+          { session_id: sid },
+          rpcOpts()
+        );
+        if (!res || !res.ok) throw new Error(rpcError(res));
+        if (sid !== currentSessionId()) return;
         state.attempt++;
         state.loading = false;
-        state.entries = [];
-        state.scrollToIndex = null;
-        markRoomCleared(room);
+        state.boardEntries = [];
+        if (state.view === "swarm") state.scrollToIndex = null;
         if (Toast && typeof Toast.Info === "function") {
           Toast.Info("Board archived");
         }
@@ -712,47 +809,95 @@ module.exports = plugin.defineWindow((ctx) => {
   function handleEvent(ev) {
     if (!ev || !ev.type) return;
     const data = ev.data || {};
-    const room = data.room != null ? String(data.room) : "";
-    if (!room) return;
-    if (ev.type === "rpc.board.posted") {
+    const myRoot = state.rootSessionId;
+    if (!myRoot) return;
+
+    if (ev.type === "rpc.board.board_posted") {
+      if (data.root_session_id !== myRoot) return;
       const entry = data.entry;
-      const members = Array.isArray(data.members) ? data.members : [];
-      const myRoot = state.rootSessionId;
-      // Outsider tabs must ignore boards their session tree is not a member of.
-      if (!myRoot || (room !== myRoot && members.indexOf(myRoot) === -1)) return;
-      applyPostedRoom(room, entry, members);
-      if (
-        room !== activeRoom() &&
-        !state.selectedRoom &&
-        state.entries.length === 0 &&
-        activeRoom() === myRoot
-      ) {
-        // Fresh invite: show the shared board immediately when our own board is empty.
-        state.recommendedRoom = room;
-        state.loadedRoom = "";
-        state.scrollToIndex = null;
-        changed.Fire();
-        runAsync(reloadEntries);
-      } else if (room === activeRoom()) {
-        if (entry && !state.entries.some((e) => e && e.id === entry.id)) {
-          state.entries = state.entries.concat([entry]);
-        }
-        state.scrollToIndex = state.entries.length ? state.entries.length - 1 : null;
-        changed.Fire();
-      } else {
-        changed.Fire();
+      if (entry && !state.boardEntries.some((e) => e && e.id === entry.id)) {
+        state.boardEntries = state.boardEntries.concat([entry]);
       }
-    } else if (ev.type === "rpc.board.cleared") {
-      if (room === activeRoom()) {
+      if (state.view === "swarm") {
+        state.scrollToIndex = state.boardEntries.length ? state.boardEntries.length - 1 : null;
+      }
+      changed.Fire();
+      return;
+    }
+
+    if (ev.type === "rpc.board.board_cleared") {
+      if (data.root_session_id !== myRoot) return;
+      if (state.view === "swarm") {
         state.attempt++;
         state.loading = false;
-        state.entries = [];
         state.scrollToIndex = null;
-        markRoomCleared(room);
-        changed.Fire();
-      } else if (state.rooms.some((r) => r && r.id === room)) {
-        runAsync(refreshRoomsSilently);
       }
+      state.boardEntries = [];
+      changed.Fire();
+      return;
+    }
+
+    if (ev.type === "rpc.board.dm_posted") {
+      const fromRoot = data.from_root != null ? String(data.from_root) : "";
+      const toRoot = data.to_root != null ? String(data.to_root) : "";
+      if (fromRoot !== myRoot && toRoot !== myRoot) return;
+      const peer = fromRoot === myRoot ? toRoot : fromRoot;
+      if (!peer) return;
+      const entry = data.entry;
+      upsertDmThread(peer, entry);
+      if (!state.selectedPeer) {
+        state.selectedPeer = peer;
+        state.loadedDmPeer = "";
+        state.dmEntries = [];
+      }
+      const autoSwitch =
+        !state.userChoseView && state.view === "swarm" && state.boardEntries.length === 0;
+      if (autoSwitch) {
+        state.view = "dm";
+        if (state.selectedPeer !== peer) {
+          state.selectedPeer = peer;
+          state.loadedDmPeer = "";
+          state.dmEntries = [];
+        }
+      }
+      const needLoad =
+        state.view === "dm" && peer === state.selectedPeer && state.loadedDmPeer !== peer;
+      if (!needLoad && peer === state.selectedPeer) {
+        appendDmEntry(entry);
+      }
+      if (autoSwitch && peer === state.selectedPeer && !needLoad) {
+        state.scrollToIndex = state.dmEntries.length ? state.dmEntries.length - 1 : null;
+      }
+      changed.Fire();
+      if (needLoad) runAsync(reloadDm);
+      return;
+    }
+
+    if (ev.type === "rpc.board.dm_cleared") {
+      const a = data.peer_a != null ? String(data.peer_a) : "";
+      const b = data.peer_b != null ? String(data.peer_b) : "";
+      if (a !== myRoot && b !== myRoot) return;
+      const peer = a === myRoot ? b : a;
+      if (!peer) return;
+      state.dmThreads = state.dmThreads.filter((t) => t && t.peer !== peer);
+      if (peer === state.selectedPeer) {
+        if (state.view === "dm") {
+          state.attempt++;
+          state.loading = false;
+        }
+        state.dmEntries = [];
+        state.loadedDmPeer = "";
+        state.scrollToIndex = null;
+        const next = state.dmThreads[0] && state.dmThreads[0].peer ? state.dmThreads[0].peer : "";
+        state.selectedPeer = next;
+        if (!next) {
+          state.view = "swarm";
+          state.scrollToIndex = state.boardEntries.length ? state.boardEntries.length - 1 : null;
+        } else if (state.view === "dm") {
+          runAsync(reloadDm);
+        }
+      }
+      changed.Fire();
     }
   }
 
@@ -952,35 +1097,116 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function renderHeader(view, live, sid, room, rooms, members, entries) {
-    const hasMultiple = rooms.length > 1;
-    const activeMeta = rooms.find((r) => r && r.id === room) || null;
-    const isShared = members.length > 1 || (activeMeta && !activeMeta.own);
-    const left = [];
+  function renderMembersButton(view, participants) {
+    return ui.button({
+      key: "board.members",
+      text: participants.length + " agents",
+      variant: "ghost-muted",
+      size: "small",
+      menuTrigger: true,
+      help: "View and jump to agents in this session",
+      onPress: view.Handler(() => {
+        runAsync(() => openMembersMenu(participants));
+      }),
+    });
+  }
 
-    if (hasMultiple) {
-      const options = rooms.map((r) => ({ value: r.id, label: roomLabel(r) }));
-      left.push(
+  function renderPeerBar(view, live, sid, activePeer) {
+    if (state.dmThreads.length === 1) {
+      return ui.row(
+        { w: "full", px: 12, py: 6, gap: 6, align: "center" },
+        [
+          ui.box(
+            {
+              shrink: true,
+              cursor: activePeer ? "pointer" : undefined,
+              help: activePeer ? "Open peer session" : undefined,
+              onPress: activePeer ? view.Handler(() => openSessionTab(activePeer)) : undefined,
+            },
+            [
+              ui.row({ gap: 5, align: "center" }, [
+                ui.icon("share", { size: 12, color: "accent" }),
+                ui.text(peerLabel(activePeer), {
+                  size: 12,
+                  weight: "medium",
+                  color: "text-strong",
+                  truncate: true,
+                }),
+              ]),
+            ]
+          ),
+          ui.spacer({ grow: 1 }),
+          ui.iconButton({
+            icon: "arrow-up-right",
+            variant: "ghost",
+            size: "small",
+            label: "Open peer session",
+            help: "Open peer session",
+            disabled: !activePeer,
+            onPress: view.Handler(() => openSessionTab(activePeer)),
+          }),
+        ]
+      );
+    }
+    return ui.row(
+      { w: "full", px: 12, py: 6, gap: 6, align: "center" },
+      [
         ui.col({ grow: 1, shrink: true }, [
           ui.select({
-            value: room,
-            placeholder: "Select board",
-            options: options,
+            key: "board.dm-peer",
+            value: activePeer,
+            placeholder: "Select conversation",
+            options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
             disabled: !sid || !live,
             onChange: view.Handler((e) => {
               const v = e && e.value;
-              if (typeof v === "string") switchRoom(v);
+              if (typeof v === "string" && v) selectPeer(v);
             }),
           }),
-        ])
+        ]),
+        ui.iconButton({
+          icon: "arrow-up-right",
+          variant: "ghost",
+          size: "small",
+          label: "Open peer session",
+          help: "Open peer session",
+          disabled: !activePeer,
+          onPress: view.Handler(() => openSessionTab(activePeer)),
+        }),
+      ]
+    );
+  }
+
+  function renderHeader(view, live, sid) {
+    const hasDms = state.dmThreads.length > 0;
+    const inDm = state.view === "dm";
+    const participants = boardParticipants(state.boardEntries);
+    const left = [];
+
+    if (hasDms) {
+      left.push(
+        ui.segmented({
+          key: "board.view",
+          items: [
+            { id: "swarm", label: "Swarm" },
+            { id: "dm", label: "DMs" },
+          ],
+          value: state.view,
+          showLabels: true,
+          onChange: view.Handler((e) => {
+            const v = e && e.value;
+            if (typeof v === "string") switchView(v);
+          }),
+        }),
+        ui.spacer({ grow: 1 })
       );
+      if (!inDm && participants.length > 1) {
+        left.push(renderMembersButton(view, participants));
+      }
     } else {
       left.push(
-        ui.icon(isShared ? "share" : "lock", {
-          size: 13,
-          color: isShared ? "accent" : "icon-weak",
-        }),
-        ui.text(sid ? roomLabel(activeMeta || { id: room, own: true }) : "Board", {
+        ui.icon("lock", { size: 13, color: "icon-weak" }),
+        ui.text(sid ? "This session" : "Board", {
           size: 13,
           weight: "semibold",
           color: "text-strong",
@@ -988,24 +1214,16 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
         ui.spacer({ grow: 1 })
       );
+      if (participants.length > 1) {
+        left.push(renderMembersButton(view, participants));
+      }
     }
 
-    const participants = boardParticipants(members, entries);
-    if (participants.length > 1) {
-      left.push(
-        ui.button({
-          key: "board.members",
-          text: participants.length + " agents",
-          variant: "ghost-muted",
-          size: "small",
-          menuTrigger: true,
-          help: "View and jump to agents on this board",
-          onPress: view.Handler(() => {
-            runAsync(() => openMembersMenu(participants));
-          }),
-        })
-      );
-    }
+    const archiveDisabled =
+      !sid ||
+      !live ||
+      state.clearing ||
+      (inDm ? !state.selectedPeer || state.dmEntries.length === 0 : state.boardEntries.length === 0);
 
     const actions = [
       state.loading
@@ -1018,23 +1236,23 @@ module.exports = plugin.defineWindow((ctx) => {
             help: "Refresh",
             disabled: !sid || !live,
             onPress: view.Handler(() => {
-              runAsync(fetchRoomsAndEntries);
+              runAsync(fetchAll);
             }),
           }),
       ui.iconButton({
         icon: "archive",
         variant: "ghost-muted",
         size: "small",
-        label: "Archive board",
+        label: inDm ? "Archive conversation" : "Archive board",
         help: "Archive & clear",
-        disabled: !sid || !live || state.clearing || entries.length === 0,
+        disabled: archiveDisabled,
         onPress: view.Handler(() => {
           runAsync(archive);
         }),
       }),
     ];
 
-    return ui.col({ w: "full" }, [
+    const rows = [
       ui.row(
         {
           w: "full",
@@ -1045,27 +1263,35 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         left.concat(actions)
       ),
-      ui.divider({ color: "border-weak" }),
-    ]);
+    ];
+    if (hasDms && inDm) {
+      rows.push(renderPeerBar(view, live, sid, state.selectedPeer));
+    }
+    rows.push(ui.divider({ color: "border-weak" }));
+    return ui.col({ w: "full" }, rows);
   }
 
-  function renderEmptyState(sid, isShared) {
+  function emptyTile(icon) {
+    return ui.box(
+      {
+        w: 38,
+        h: 38,
+        radius: 10,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        center: true,
+      },
+      [ui.icon(icon, { size: 17, color: "icon-weak" })]
+    );
+  }
+
+  function renderEmptyState(sid, isDm) {
     if (!sid) {
       return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-        ui.box(
-          {
-            w: 38,
-            h: 38,
-            radius: 10,
-            fill: "surface-1",
-            border: "border-weak",
-            borderWidth: 1,
-            center: true,
-          },
-          [ui.icon("comment", { size: 17, color: "icon-weak" })]
-        ),
+        emptyTile("comment"),
         ui.text("No active session", { size: 13, weight: "semibold", color: "text-strong" }),
-        ui.text("Open a session to view its private board.", {
+        ui.text("Open a session to view its board.", {
           size: 12,
           color: "text-weak",
           textAlign: "center",
@@ -1077,29 +1303,46 @@ module.exports = plugin.defineWindow((ctx) => {
     if (state.loading) {
       return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 10 }, [
         ui.loader({ size: 18 }),
-        ui.text("Loading board\u2026", { size: 12, color: "text-weak" }),
+        ui.text(isDm ? "Loading conversation\u2026" : "Loading board\u2026", {
+          size: 12,
+          color: "text-weak",
+        }),
+      ]);
+    }
+    const peer = state.selectedPeer;
+    if (isDm) {
+      return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
+        emptyTile("share"),
+        ui.text(peer ? "No messages yet" : "No conversations", {
+          size: 13,
+          weight: "semibold",
+          color: "text-strong",
+        }),
+        ui.text(
+          peer
+            ? "Send a direct message to " +
+                peerShortName(peer) +
+                ". Messages here are private to this pair."
+            : "Direct messages between sessions appear here.",
+          {
+            size: 12,
+            color: "text-weak",
+            textAlign: "center",
+            wrap: true,
+            maxW: 250,
+          }
+        ),
       ]);
     }
     return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-      ui.box(
-        {
-          w: 38,
-          h: 38,
-          radius: 10,
-          fill: "surface-1",
-          border: "border-weak",
-          borderWidth: 1,
-          center: true,
-        },
-        [ui.icon(isShared ? "share" : "lock", { size: 17, color: "icon-weak" })]
-      ),
-      ui.text(isShared ? "Shared board" : "Private session board", {
+      emptyTile("lock"),
+      ui.text("Private session board", {
         size: 13,
         weight: "semibold",
         color: "text-strong",
       }),
       ui.text(
-        "Subagents in this session coordinate here automatically. Mention @session:\u2026 to invite another tab.",
+        "Subagents in this session coordinate here automatically. Direct messages to another session appear under DMs.",
         {
           size: 12,
           color: "text-weak",
@@ -1112,26 +1355,13 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderPanel(view, live, cv) {
-    const room = activeRoom();
     const sid = currentSessionId();
-    const rooms = state.rooms.slice();
-    if (room && !rooms.some((r) => r && r.id === room)) {
-      rooms.unshift({
-        id: room,
-        own: room === state.rootSessionId,
-        count: 0,
-        last_id: 0,
-        members: [],
-        updated_at: null,
-      });
-    }
-    const activeMeta = rooms.find((r) => r && r.id === room) || null;
-    const members = activeMeta && Array.isArray(activeMeta.members) ? activeMeta.members : [];
-    const isShared = members.length > 1 || (activeMeta && !activeMeta.own);
-    const entries = state.entries;
+    const inDm = state.view === "dm";
+    const entries = inDm ? state.dmEntries : state.boardEntries;
+    const peer = state.selectedPeer;
     const sections = [];
 
-    sections.push(renderHeader(view, live, sid, room, rooms, members, entries));
+    sections.push(renderHeader(view, live, sid));
 
     if (state.error) {
       sections.push(
@@ -1174,7 +1404,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     let body;
     if (!sid || entries.length === 0) {
-      body = renderEmptyState(sid, isShared);
+      body = renderEmptyState(sid, inDm);
     } else {
       const scrollIdx =
         state.scrollToIndex == null
@@ -1199,7 +1429,12 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     const hasText = String(editor.Text() || "").trim().length > 0;
     const focused = typeof editor.Focused === "function" && editor.Focused();
-    const disabled = state.sending || !live || !sid || !room;
+    const disabled = state.sending || !live || !sid || (inDm && !peer);
+    const placeholder = inDm
+      ? peer
+        ? "Message " + peerShortName(peer) + "\u2026"
+        : "Message\u2026"
+      : "Message swarm\u2026";
 
     sections.push(
       ui.col({ w: "full", px: 12, pt: 4, pb: 12 }, [
@@ -1221,7 +1456,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.field({
               editor: editor,
               variant: "bare",
-              placeholder: "Message board\u2026 (@session: to invite)",
+              placeholder: placeholder,
               grow: 1,
               disabled: disabled,
               onSubmit: submit,
@@ -1257,7 +1492,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   if (Server && Server.Connected && typeof Server.Connected.Connect === "function") {
     Server.Connected.Connect((connected) => {
-      if (connected) runAsync(fetchRoomsAndEntries);
+      if (connected) runAsync(fetchAll);
     });
   }
   if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
@@ -1304,12 +1539,12 @@ module.exports = plugin.defineWindow((ctx) => {
         enterSession(sessionId, directory);
       } else if (directory && directory !== state.lastDirectory) {
         state.lastDirectory = directory;
-        runAsync(fetchRoomsAndEntries);
+        runAsync(fetchAll);
       }
       const version = (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev;
       return view.Memo("board", version, () => renderPanel(view, live, cv));
     },
   });
 
-  runAsync(fetchRoomsAndEntries);
+  runAsync(fetchAll);
 });

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// Share per-room write queue across location-scoped plugin instances in the same process.
+// Share per-file write queues across location-scoped plugin instances in the same process.
 const QUEUES_KEY = Symbol.for("opencode-board.queues");
 const queues = globalThis[QUEUES_KEY] || (globalThis[QUEUES_KEY] = new Map());
 
@@ -10,7 +10,7 @@ export function getBoardsDir() {
   return process.env.OPENCODE_BOARD_DIR || path.join(os.homedir(), ".local", "state", "opencode", "boards");
 }
 
-export function sanitizeRoom(name) {
+export function sanitizeId(name) {
   const cleaned = String(name ?? "")
     .trim()
     .replace(/[^A-Za-z0-9._-]+/g, "-")
@@ -21,27 +21,11 @@ export function sanitizeRoom(name) {
   return cleaned || "default";
 }
 
-export function roomFilePath(room) {
-  return path.join(getBoardsDir(), sanitizeRoom(room) + ".jsonl");
-}
-
 export function normalizeSessionRef(raw) {
   return String(raw ?? "")
     .trim()
-    .replace(/^@?(?:session:)?/i, "")
+    .replace(/^(?:@session:|session:|@)/i, "")
     .trim();
-}
-
-export function parseMentions(text) {
-  const ids = [];
-  const seen = new Set();
-  for (const match of String(text ?? "").matchAll(/@(?:session:)?(ses_[A-Za-z0-9_-]+)/g)) {
-    if (!seen.has(match[1])) {
-      seen.add(match[1]);
-      ids.push(match[1]);
-    }
-  }
-  return ids;
 }
 
 export function shortSession(id) {
@@ -53,122 +37,86 @@ export function shortSession(id) {
     : `${value.slice(0, 6)}…${value.slice(-4)}`;
 }
 
-export function formatEntry(entry) {
+export function boardFilePath(rootID) {
+  return path.join(getBoardsDir(), sanitizeId(rootID) + ".jsonl");
+}
+
+export function dmThreadId(rootA, rootB) {
+  const sorted = [sanitizeId(rootA), sanitizeId(rootB)].sort();
+  return `dm--${sorted[0]}--${sorted[1]}`;
+}
+
+export function parseDmFilename(filename) {
+  const name = String(filename ?? "");
+  if (!name || name.includes(".archive-")) return null;
+  const match = /^dm--([A-Za-z0-9._-]+)--([A-Za-z0-9._-]+)\.jsonl$/.exec(name);
+  return match ? [match[1], match[2]] : null;
+}
+
+export function dmFilePath(rootA, rootB) {
+  return path.join(getBoardsDir(), dmThreadId(rootA, rootB) + ".jsonl");
+}
+
+export function formatBoardEntry(entry) {
   const from = entry.from ? String(entry.from) : "unknown";
   const who = entry.label ? `${entry.label} (${from})` : from;
-  const mentionPart = entry.mentions?.length ? ` -> ${entry.mentions.join(", ")}` : "";
-  return `#${entry.id} ${who}${mentionPart}: ${entry.text}`;
+  return `#${entry.id} ${who}: ${entry.text}`;
 }
 
-export function formatEntries(entries) {
-  return entries?.length ? entries.map(formatEntry).join("\n") : "(no entries)";
+export function formatBoardEntries(entries) {
+  return entries?.length ? entries.map(formatBoardEntry).join("\n") : "(no entries)";
 }
 
-function readBoardRaw(filePath, safeRoom) {
-  const memberSet = new Set();
-  if (safeRoom.startsWith("ses_")) memberSet.add(safeRoom);
-  if (!fs.existsSync(filePath)) {
-    return { exists: false, entries: [], members: [...memberSet], last_id: 0, updated_at: null };
-  }
+export function formatDmEntry(entry) {
+  const from = entry.from ? String(entry.from) : "unknown";
+  const who = entry.label ? `${entry.label} (${from})` : from;
+  return `#${entry.id} ${who} -> ${entry.to}: ${entry.text}`;
+}
 
+export function formatDmEntries(entries) {
+  return entries?.length ? entries.map(formatDmEntry).join("\n") : "(no messages)";
+}
+
+function readJsonlEntries(filePath) {
+  if (!fs.existsSync(filePath)) return { entries: [], last_id: 0, updated_at: null };
   const entries = [];
   let last_id = 0;
   let updated_at = null;
   for (const line of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
     if (!line.trim()) continue;
-    let obj;
+    let entry;
     try {
-      obj = JSON.parse(line);
+      entry = JSON.parse(line);
     } catch {
       continue;
     }
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
-    if (obj._meta === "members" && Array.isArray(obj.members)) {
-      for (const member of obj.members) {
-        if (typeof member === "string" && member.trim()) memberSet.add(member.trim());
-      }
-      if (typeof obj.ts === "string") updated_at = obj.ts;
-    } else if (typeof obj.id === "number" && Number.isFinite(obj.id)) {
-      entries.push(obj);
-      if (obj.id > last_id) last_id = obj.id;
-      if (typeof obj.ts === "string") updated_at = obj.ts;
-    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    if (typeof entry.id !== "number" || !Number.isFinite(entry.id)) continue;
+    entries.push(entry);
+    if (entry.id > last_id) last_id = entry.id;
+    if (typeof entry.ts === "string") updated_at = entry.ts;
   }
-  return { exists: true, entries, members: [...memberSet], last_id, updated_at };
+  return { entries, last_id, updated_at };
 }
 
-export function getBoardInfo(room) {
-  const safeRoom = sanitizeRoom(room);
-  const raw = readBoardRaw(roomFilePath(safeRoom), safeRoom);
-  return { room: safeRoom, ...raw };
+function selectEntries(entries, opts, defaultLimit) {
+  const sinceId = opts?.since_id;
+  const matched = entries.filter((entry) => sinceId == null || entry.id > Number(sinceId));
+  let limit = Math.floor(Number(opts?.limit ?? defaultLimit));
+  if (!Number.isFinite(limit) || limit < 1) limit = defaultLimit;
+  return { matched, limited: matched.slice(-limit) };
 }
 
-export function isMember(boardInfo, rootSessionID) {
-  if (!rootSessionID) return false;
-  if (boardInfo.room === rootSessionID) return true;
-  return Array.isArray(boardInfo.members) && boardInfo.members.includes(rootSessionID);
-}
-
-export function listBoardsForMember(rootSessionID) {
-  const root = rootSessionID ? sanitizeRoom(rootSessionID) : "";
-  if (!root) return { root_session_id: "", default_room: "", recommended_room: "", rooms: [] };
-
-  const boards = new Map();
-  const dir = getBoardsDir();
-  if (fs.existsSync(dir)) {
-    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!d.isFile() || !d.name.endsWith(".jsonl") || d.name.includes(".archive-")) continue;
-      const room = sanitizeRoom(d.name.slice(0, -".jsonl".length));
-      const info = getBoardInfo(room);
-      if (!isMember(info, root)) continue;
-      boards.set(info.room, {
-        id: info.room,
-        own: info.room === root,
-        count: info.entries.length,
-        last_id: info.last_id,
-        members: info.members,
-        updated_at: info.updated_at,
-      });
-    }
+function archiveFile(filePath, baseName) {
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) return null;
+  const dir = path.dirname(filePath);
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  let archiveName = `${baseName}.archive-${stamp}.jsonl`;
+  for (let counter = 1; fs.existsSync(path.join(dir, archiveName)); counter += 1) {
+    archiveName = `${baseName}.archive-${stamp}-${counter}.jsonl`;
   }
-  if (!boards.has(root)) {
-    boards.set(root, { id: root, own: true, count: 0, last_id: 0, members: [root], updated_at: null });
-  }
-
-  const rooms = [...boards.values()].sort((a, b) => {
-    if (a.own !== b.own) return a.own ? -1 : 1;
-    if (a.updated_at !== b.updated_at) {
-      if (!a.updated_at) return 1;
-      if (!b.updated_at) return -1;
-      return a.updated_at < b.updated_at ? 1 : -1;
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-
-  const ownBoard = rooms[0];
-  const shared = rooms.slice(1);
-  let recommended_room = root;
-  if (ownBoard.count === 0 && shared.length > 0) {
-    recommended_room = (shared.find((r) => r.count > 0) || shared[0]).id;
-  }
-  return { root_session_id: root, default_room: root, recommended_room, rooms };
-}
-
-export function readRoom(room, opts = {}) {
-  const info = getBoardInfo(room);
-  const { since_id } = opts || {};
-  const matched = info.entries.filter((entry) => since_id == null || entry.id > Number(since_id));
-
-  let limit = Math.floor(Number(opts?.limit ?? 30));
-  if (!Number.isFinite(limit) || limit < 1) limit = 30;
-  return {
-    room: info.room,
-    entries: matched.slice(-limit),
-    total: matched.length,
-    last_id: info.last_id,
-    members: info.members,
-    exists: info.exists,
-  };
+  fs.renameSync(filePath, path.join(dir, archiveName));
+  return archiveName;
 }
 
 function enqueue(filePath, fn) {
@@ -185,77 +133,125 @@ function enqueue(filePath, fn) {
   return result;
 }
 
-function cleanRefs(list) {
-  if (!Array.isArray(list)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const raw of list) {
-    const id = normalizeSessionRef(raw);
-    if (id && !seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
-  }
-  return out;
+export function readBoard(rootID, opts = {}) {
+  const root = sanitizeId(rootID);
+  const { entries, last_id } = readJsonlEntries(boardFilePath(root));
+  const { matched, limited } = selectEntries(entries, opts, 30);
+  return {
+    root_session_id: root,
+    entries: limited,
+    total: matched.length,
+    last_id,
+  };
 }
 
-export async function appendEntry(room, { from, label, text, mentions, addMembers } = {}) {
-  const safeRoom = sanitizeRoom(room);
-  const filePath = roomFilePath(safeRoom);
+export async function appendBoard(rootID, { from, label, text } = {}) {
+  const root = sanitizeId(rootID);
+  const filePath = boardFilePath(root);
   const body = text == null ? "" : String(text).trim();
   if (!body) throw new Error("text must be a non-empty string");
-  const cleanMentions = cleanRefs(mentions);
-  const cleanAddMembers = cleanRefs(addMembers);
+  const cleanLabel = label == null ? "" : String(label).trim();
 
   return enqueue(filePath, () => {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const raw = readBoardRaw(filePath, safeRoom);
-    const prevMembers = new Set(raw.members);
-    const nextMembers = new Set(raw.members);
-    if (safeRoom.startsWith("ses_")) nextMembers.add(safeRoom);
-    const invited = [];
-    for (const member of cleanAddMembers) {
-      if (!nextMembers.has(member)) {
-        nextMembers.add(member);
-        invited.push(member);
-      }
-    }
-
-    const ts = new Date().toISOString();
-    const lines = [];
-    if ((!raw.exists || nextMembers.size > prevMembers.size) && nextMembers.size > 0) {
-      lines.push(JSON.stringify({ _meta: "members", members: [...nextMembers], ts }));
-    }
+    const id = readJsonlEntries(filePath).last_id + 1;
     const entry = {
-      id: raw.last_id + 1,
-      ts,
+      id,
+      ts: new Date().toISOString(),
       from: from == null ? "" : String(from),
-      ...(label ? { label: String(label) } : {}),
+      ...(cleanLabel ? { label: cleanLabel } : {}),
       text: body,
-      ...(cleanMentions.length ? { mentions: cleanMentions } : {}),
     };
-    lines.push(JSON.stringify(entry));
-    fs.appendFileSync(filePath, lines.join("\n") + "\n", "utf8");
-    return { entry, members: [...nextMembers], invited };
+    fs.appendFileSync(filePath, JSON.stringify(entry) + "\n", "utf8");
+    return entry;
   });
 }
 
-export async function clearRoom(room) {
-  const safeRoom = sanitizeRoom(room);
-  const filePath = roomFilePath(safeRoom);
+export async function clearBoard(rootID) {
+  const root = sanitizeId(rootID);
+  const filePath = boardFilePath(root);
+  return enqueue(filePath, () => ({
+    root_session_id: root,
+    archived_to: archiveFile(filePath, root),
+  }));
+}
+
+export function readDm(rootA, rootB, opts = {}) {
+  const { entries, last_id } = readJsonlEntries(dmFilePath(rootA, rootB));
+  const { matched, limited } = selectEntries(entries, opts, 50);
+  return {
+    peer: sanitizeId(rootB),
+    thread_id: dmThreadId(rootA, rootB),
+    entries: limited,
+    total: matched.length,
+    last_id,
+  };
+}
+
+export async function appendDm(rootA, rootB, { from, from_root, to, to_root, label, text } = {}) {
+  const filePath = dmFilePath(rootA, rootB);
+  const body = text == null ? "" : String(text).trim();
+  if (!body) throw new Error("text must be a non-empty string");
+  const cleanLabel = label == null ? "" : String(label).trim();
+
   return enqueue(filePath, () => {
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
-      return { room: safeRoom, archived_to: null };
-    }
-    const dir = path.dirname(filePath);
-    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-    let archiveName = `${safeRoom}.archive-${stamp}.jsonl`;
-    for (let counter = 1; fs.existsSync(path.join(dir, archiveName)); counter += 1) {
-      archiveName = `${safeRoom}.archive-${stamp}-${counter}.jsonl`;
-    }
-    fs.renameSync(filePath, path.join(dir, archiveName));
-    return { room: safeRoom, archived_to: archiveName };
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const id = readJsonlEntries(filePath).last_id + 1;
+    const entry = {
+      id,
+      ts: new Date().toISOString(),
+      from: String(from ?? ""),
+      from_root: sanitizeId(from_root || rootA),
+      to: String(to ?? ""),
+      to_root: sanitizeId(to_root || rootB),
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+      text: body,
+    };
+    fs.appendFileSync(filePath, JSON.stringify(entry) + "\n", "utf8");
+    return entry;
   });
+}
+
+export async function clearDm(rootA, rootB) {
+  const threadId = dmThreadId(rootA, rootB);
+  const filePath = dmFilePath(rootA, rootB);
+  return enqueue(filePath, () => ({
+    peer: sanitizeId(rootB),
+    archived_to: archiveFile(filePath, threadId),
+  }));
+}
+
+export function listDmThreads(rootID) {
+  const root = rootID ? sanitizeId(rootID) : "";
+  if (!root) return { root_session_id: "", threads: [] };
+  const threads = [];
+  const dir = getBoardsDir();
+  if (fs.existsSync(dir)) {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!d.isFile() || !d.name.endsWith(".jsonl")) continue;
+      const pair = parseDmFilename(d.name);
+      if (!pair || (pair[0] !== root && pair[1] !== root)) continue;
+      const peer = pair[0] === root ? pair[1] : pair[0];
+      const { entries, last_id, updated_at } = readJsonlEntries(path.join(dir, d.name));
+      if (entries.length === 0) continue;
+      threads.push({
+        peer,
+        count: entries.length,
+        last_id,
+        updated_at,
+        last_text: entries[entries.length - 1].text,
+      });
+    }
+  }
+  threads.sort((a, b) => {
+    if (a.updated_at !== b.updated_at) {
+      if (!a.updated_at) return 1;
+      if (!b.updated_at) return -1;
+      return a.updated_at < b.updated_at ? 1 : -1;
+    }
+    return a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : 0;
+  });
+  return { root_session_id: root, threads };
 }
 
 export function _resetCache() {
