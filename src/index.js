@@ -33,7 +33,7 @@ function parseFrontMatter(text) {
 
 const BOARD_INSTRUCTIONS = [
   "## Swarm Board (`board_post` / `board_read`) & Cross-Session DMs (`session_send`)",
-  "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, decisions, or blockers with `board_post` (set `wake: true` only for blockers or design decisions that need the main coordinator to step in now), and call `board_read` when a `[board: ...]` notice appears or before shared edits.",
+  "- Swarm board is private to this session and its subagents. Solo work: ignore it. Parallel subagents: post concise mid-task findings, contracts, or blockers with `board_post` and call `board_read` when a `[board: ...]` notice appears or before shared edits. If hard-blocked on a coordinator decision, end your turn and report the blocker so the coordinator can resume you.",
   "- Cross-session: use `session_send({ to, text })` to message another session directly (e.g. from `@session:ses_...`). Never reply to pure acknowledgments.",
   "- Orchestrating parallel subagents: load the `swarm` skill (bundled with this plugin when you have no own copy) for parallelization, exclusive write ownership, and wave planning.",
 ].join("\n");
@@ -127,11 +127,6 @@ export default {
       }
     };
 
-    const deliverSynthetic = (sessionID, { text, delivery, metadata }) =>
-      typeof plugin.session?.synthetic === "function"
-        ? plugin.session.synthetic({ sessionID, text, delivery, metadata })
-        : plugin.session.prompt({ sessionID, text, delivery });
-
     const sendDm = async ({ from, callerRoot, to, label, text, delivery }) => {
       const target = normalizeSessionRef(to);
       if (!target) throw new Error("Target session ID is required");
@@ -151,11 +146,17 @@ export default {
           ? `DM from ${label || "you"} (via @session:${callerRoot})`
           : `DM from ${title || label || shortSession(from)} (@session:${from})`;
       try {
-        await deliverSynthetic(target, {
-          text: `[${sender}]: ${entry.text}`,
-          delivery,
-          metadata: { opencode_board: { kind: "dm", id: entry.id, from, from_root: callerRoot } },
-        });
+        const msg = `[${sender}]: ${entry.text}`;
+        if (typeof plugin.session?.synthetic === "function") {
+          await plugin.session.synthetic({
+            sessionID: target,
+            text: msg,
+            delivery,
+            metadata: { opencode_board: { kind: "dm", id: entry.id, from, from_root: callerRoot } },
+          });
+        } else {
+          await plugin.session.prompt({ sessionID: target, text: msg, delivery });
+        }
         return { peer: toRoot, entry, delivered: true, error: null };
       } catch (err) {
         return { peer: toRoot, entry, delivered: false, error: err?.message || String(err) };
@@ -211,13 +212,11 @@ export default {
     toolReg = await plugin.tool.transform((editor) => {
       editor.add({
         name: "board_post",
-        description:
-          "Post a concise coordination update to this session tree's private swarm board. Quiet by default; set wake: true only for blockers or design decisions that need the main coordinator to step in now.",
+        description: "Post a concise coordination update to this session tree's private swarm board.",
         input: schema(
           {
             text: { type: "string", description: "Message text." },
             label: { type: "string", description: "Optional short sender label (e.g. backend, qa)." },
-            wake: { type: "boolean", default: false, description: "Silently wake the main coordinator session (queued). Use only for blockers or decisions that cannot wait." },
           },
           ["text"],
         ),
@@ -228,24 +227,7 @@ export default {
             from: toolContext.sessionID, label: input.label, text: input.text,
           });
           await emitEvent("board_posted", { root_session_id: callerRoot, entry });
-          const wake =
-            input.wake === true &&
-            Boolean(toolContext.sessionID) &&
-            toolContext.sessionID !== callerRoot;
-          if (!wake) return { content: `Posted #${entry.id}` };
-          const sender = entry.label || shortSession(toolContext.sessionID);
-          const text = `[board escalation #${entry.id} from ${sender} (@session:${toolContext.sessionID})]: ${entry.text}`;
-          try {
-            await deliverSynthetic(callerRoot, {
-              text,
-              delivery: "queue",
-              metadata: { opencode_board: { kind: "board_wake", id: entry.id, from: toolContext.sessionID, root_session_id: callerRoot } },
-            });
-            lastNotifiedId.set(callerRoot, Math.max(lastNotifiedId.get(callerRoot) ?? 0, entry.id));
-            return { content: `Posted #${entry.id}, woke coordinator` };
-          } catch (err) {
-            return { content: `Posted #${entry.id}, wake failed: ${err?.message || String(err)}` };
-          }
+          return { content: `Posted #${entry.id}` };
         },
       });
 

@@ -21,12 +21,14 @@ Optimize for maximum safe parallelization and clean orchestration.
 4. **Coordinate live on the Swarm board.**
    - **Coordinator:** post kickoff context or frozen contracts with
      `board_post` when workers need a shared reference, work only on
-     non-overlapping tasks (never poll), and reply on the board if woken by a
-     `[board escalation #N]` notice.
+     non-overlapping tasks (never poll), and resume blocked workers via the
+     subagent tool with their `sessionID` (posting shared decisions to the
+     board if siblings need them).
    - **Workers:** post concise high-signal updates (claims, contracts,
-     discoveries, blockers) with `board_post` — stay quiet (`wake: false`) by
-     default and pass `wake: true` only for blockers or design calls that need
-     the coordinator now. Call `board_read` when a `[board: ...]` notice
-     appears or before touching shared boundaries.
+     discoveries, blockers) with `board_post`, and call `board_read` when a
+     `[board: ...]` notice appears or before touching shared boundaries. If
+     hard-blocked on a decision you cannot make, note it on the board if
+     siblings are affected and end your turn reporting the blocker so the
+     coordinator can decide and resume you.
 5. **Integrate & verify.** Account for every worker, reconcile shared files,
    run relevant tests/checks, and report outcomes and failures clearly.

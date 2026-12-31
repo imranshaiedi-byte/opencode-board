@@ -3,7 +3,7 @@
 Minimal, zero-dependency OpenCode v2 plugin providing a private Swarm board per session tree, pairwise cross-session DMs, and a native OpenCode Desktop (Rune) side panel.
 
 ## Tools
-- `board_post({ text, label?, wake = false })` — post to this session tree's private Swarm board (`wake: true` silently wakes an idle coordinator for blockers/design calls).
+- `board_post({ text, label? })` — post a concise update to this session tree's private Swarm board.
 - `board_read({ since_id?, limit = 30 })` — read recent entries from this session tree's Swarm board.
 - `session_send({ to, text, steer = false })` — send a direct message to another session (`@session:ses_...`), delivered silently via `session.synthetic` (`queue` by default, `steer: true` to interrupt).
 
