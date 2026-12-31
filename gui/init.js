@@ -565,28 +565,15 @@ module.exports = plugin.defineWindow((ctx) => {
       ])]);
   }
   function renderMembersButton(view, participants) {
-    let busyCount = 0;
-    for (const p of participants) { const s = sessionInfo(p.id); if (s && s.busy) busyCount++; }
-    const onPress = view.Handler(() => {
-      if (Popover && typeof Popover.Toggle === "function") {
-        Popover.Toggle({ id: "swarm-members", anchorKey: "board.members", triggerKey: "board.members", side: "bottom", align: "end", gap: 4 });
-      } else runAsync(() => openMembersMenu(participants));
+    return ui.button({
+      key: "board.members", text: "Swarm \u00b7 " + participants.length, variant: "ghost-muted",
+      size: "small", menuTrigger: true, help: "View and jump to this swarm's agents",
+      onPress: view.Handler(() => {
+        if (Popover && typeof Popover.Toggle === "function") {
+          Popover.Toggle({ id: "swarm-members", anchorKey: "board.members", triggerKey: "board.members", side: "bottom", align: "end", gap: 4 });
+        } else runAsync(() => openMembersMenu(participants));
+      }),
     });
-    if (!busyCount) {
-      return ui.button({
-        key: "board.members", text: "Swarm \u00b7 " + participants.length, variant: "ghost-muted",
-        size: "small", menuTrigger: true, help: "View and jump to this swarm's agents", onPress,
-      });
-    }
-    return ui.box({
-      key: "board.members", px: 8, py: 4, radius: 6, hover: "surface-hover", cursor: "pointer",
-      help: busyCount + " working \u2014 view swarm", onPress,
-    }, [
-      ui.row({ gap: 5, align: "center" }, [
-        ui.loader({ size: 11 }),
-        ui.text("Swarm \u00b7 " + participants.length, { size: 12, weight: "medium", color: "text-base", noWrap: true }),
-      ]),
-    ]);
   }
   function renderPeerBar(view, live, sid, activePeer) {
     const openBtn = ui.iconButton({
