@@ -1013,7 +1013,6 @@ module.exports = plugin.defineWindow((ctx) => {
               editor: editor,
               variant: "bare",
               placeholder: "Message board\u2026 (@session: to invite)",
-              size: "small",
               grow: 1,
               disabled: disabled,
               onSubmit: submit,
