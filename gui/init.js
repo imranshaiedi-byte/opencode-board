@@ -532,16 +532,16 @@ module.exports = plugin.defineWindow((ctx) => {
     const sender = senderDisplay(entry), time = fmtTime(entry.ts, System);
     const isRight = sender.isHuman || (inDm && !!entry.from_root && entry.from_root === state.rootSessionId);
     const w = typeof panelWidth === "number" && panelWidth > 0 ? panelWidth : 380;
-    const bubbleMaxW = Math.max(160, Math.round(w - (isRight ? 56 : 72)));
+    const bubbleMaxW = Math.max(160, Math.round(w - (isRight ? 60 : 74)));
     const corners = isRight ? [14, prevGrouped ? 6 : 4, nextGrouped ? 6 : 14, 14]
       : [prevGrouped ? 6 : 4, 14, 14, nextGrouped ? 6 : 14];
     const bubble = ui.frame({
-      direction: "col", px: 11, py: 7, gap: 4, borderWidth: 1, corners, maxW: bubbleMaxW, minW: 0, shrink: true,
+      direction: "col", px: 11, py: 8, borderWidth: 1, corners, maxW: bubbleMaxW, minW: 0, shrink: true,
       fill: sender.isHuman ? "accent-subtle" : isRight ? "surface-2" : "surface-1",
       border: sender.isHuman ? "border-base" : "border-weak",
     }, [ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true })]);
     const copyBtn = sender.copyableId && System && typeof System.CopyText === "function" ? ui.box({
-      w: 18, h: 18, radius: 5, center: true, hover: "surface-2", revealOnHover: true, cursor: "pointer",
+      w: 20, h: 20, radius: 6, center: true, hover: "surface-2", revealOnHover: true, cursor: "pointer",
       label: "Copy @session mention", help: "Copy @session mention", onPress: view.Handler(() => copyMention(sender.copyableId)),
     }, [ui.icon("copy", { size: 11, color: "icon-weak" })]) : null;
     const canJump = !!(sender.copyableId && sender.copyableId !== currentSessionId() &&
@@ -564,13 +564,13 @@ module.exports = plugin.defineWindow((ctx) => {
       colKids.push(ui.row(isRight ? { gap: 6, align: "end", justify: "end" } : { gap: 6, align: "end" },
         isRight ? [timeText(time, true), bubble] : [bubble, timeText(time, true)]));
     } else colKids.push(bubble);
-    const topPad = prevGrouped ? 0 : index === 0 ? 6 : 8, bottomPad = nextGrouped ? 1 : 3;
+    const topPad = prevGrouped ? 1 : index === 0 ? 4 : 10, bottomPad = nextGrouped ? 1 : 4;
     if (isRight) return ui.box({ w: "full", pt: topPad, pb: bottomPad, px: 10, hoverGroup: true },
-      [ui.row({ w: "full", justify: "end" }, [ui.col({ align: "end", gap: 3, maxW: bubbleMaxW + 40, minW: 0, shrink: true }, colKids)])]);
+      [ui.row({ w: "full", justify: "end" }, [ui.col({ align: "end", gap: 4, maxW: bubbleMaxW + 48, minW: 0, shrink: true }, colKids)])]);
     return ui.box({ w: "full", pt: topPad, pb: bottomPad, px: 10, hoverGroup: true },
       [ui.row({ w: "full", gap: 8, align: "start" }, [
         prevGrouped ? ui.box({ w: 22, shrink: false }, []) : renderAvatar(sender),
-        ui.col({ grow: 1, shrink: true, minW: 0, align: "start", gap: 3 }, colKids),
+        ui.col({ grow: 1, shrink: true, minW: 0, align: "start", gap: 4 }, colKids),
       ])]);
   }
   function renderMembersButton(view, participants) {
@@ -586,28 +586,23 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   function renderPeerBar(view, live, sid, activePeer) {
     const openBtn = ui.iconButton({
-      icon: "arrow-up-right", variant: "ghost", size: "small", label: "Open peer session", help: "Open peer session",
+      icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: "Open peer session", help: "Open peer session",
       disabled: !activePeer, onPress: view.Handler(() => openSessionTab(activePeer)),
     });
-    if (state.dmThreads.length === 1) return ui.row({ w: "full", px: 12, py: 6, gap: 6, align: "center" }, [
-      ui.box({
-        shrink: true, cursor: activePeer ? "pointer" : undefined, help: activePeer ? "Open peer session" : undefined,
-        onPress: activePeer ? view.Handler(() => openSessionTab(activePeer)) : undefined,
-      }, [ui.row({ gap: 5, align: "center" }, [
-        ui.icon("comment", { size: 12, color: "icon-weak" }),
-        ui.text(peerLabel(activePeer), { size: 12, weight: "medium", color: "text-strong", truncate: true }),
-      ])]),
-      ui.spacer({ grow: 1 }), openBtn,
-    ]);
-    return ui.row({ w: "full", px: 12, py: 6, gap: 6, align: "center" }, [
-      ui.select({
-        key: "board.dm-peer", value: activePeer, placeholder: "Select conversation",
-        options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
-        disabled: !sid || !live,
-        onChange: view.Handler((e) => { const v = e && e.value; if (typeof v === "string" && v) selectPeer(v); }),
-      }),
-      ui.spacer({ grow: 1 }), openBtn,
-    ]);
+    const selector = state.dmThreads.length === 1 ? ui.box({
+      grow: 1, shrink: true, minW: 0, py: 2,
+      cursor: activePeer ? "pointer" : undefined, help: activePeer ? "Open peer session" : undefined,
+      onPress: activePeer ? view.Handler(() => openSessionTab(activePeer)) : undefined,
+    }, [ui.text(peerLabel(activePeer), { size: 12, weight: "medium", color: "text-strong", truncate: true })]) : ui.select({
+      key: "board.dm-peer", value: activePeer, placeholder: "Select conversation", grow: 1, shrink: true, minW: 0,
+      options: state.dmThreads.map((t) => ({ value: t.peer, label: peerLabel(t.peer) })),
+      disabled: !sid || !live,
+      onChange: view.Handler((e) => { const v = e && e.value; if (typeof v === "string" && v) selectPeer(v); }),
+    });
+    return ui.box({ w: "full", px: 12, pb: 8 }, [ui.frame({
+      direction: "row", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1,
+      radius: 9, pl: 10, pr: 5, py: 4, gap: 7, align: "center",
+    }, [ui.icon("comment", { size: 12, color: "icon-weak" }), selector, openBtn])]);
   }
   function renderHeader(view, live, sid) {
     const hasDms = state.dmThreads.length > 0, inDm = state.view === "dm";
@@ -635,46 +630,40 @@ module.exports = plugin.defineWindow((ctx) => {
       state.loading
         ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
         : ui.iconButton({
-            icon: "refresh", variant: "ghost-muted", size: "small", label: "Refresh board",
+            icon: "refresh", variant: "ghost-muted", size: "small", label: inDm ? "Refresh conversation" : "Refresh board",
             help: "Refresh", disabled: !sid || !live, onPress: view.Handler(() => runAsync(fetchAll)),
           }),
-      ui.iconButton({
-        icon: "archive", variant: "ghost-muted", size: "small", label: inDm ? "Archive conversation" : "Archive board",
-        help: "Archive & clear", disabled: archiveDisabled, onPress: view.Handler(() => runAsync(archive)),
-      }),
+      state.clearing
+        ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
+        : ui.iconButton({
+            icon: "archive", variant: "ghost-muted", size: "small", label: inDm ? "Archive conversation" : "Archive board",
+            help: "Archive & clear", disabled: archiveDisabled, onPress: view.Handler(() => runAsync(archive)),
+          }),
     ];
-    const rows = [ui.row({ w: "full", px: 12, py: 8, gap: 6, align: "center" }, left.concat(actions))];
+    const rows = [ui.row({ w: "full", px: 12, pt: 10, pb: 8, gap: 5, align: "center" }, left.concat(actions))];
     if (hasDms && inDm) rows.push(renderPeerBar(view, live, sid, state.selectedPeer));
     rows.push(ui.divider({ color: "border-weak" }));
     return ui.col({ w: "full" }, rows);
   }
   function emptyTile(icon) {
-    return ui.box({ w: 38, h: 38, radius: 10, fill: "surface-1", border: "border-weak", borderWidth: 1, center: true },
-      [ui.icon(icon, { size: 17, color: "icon-weak" })]);
+    return ui.box({ w: 40, h: 40, radius: 12, fill: "surface-1", border: "border-weak", borderWidth: 1, center: true },
+      [ui.icon(icon, { size: 18, color: "icon-weak" })]);
   }
   function renderEmptyState(sid, isDm) {
-    if (!sid) return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-      emptyTile("comment"),
-      ui.text("No active session", { size: 13, weight: "semibold", color: "text-strong" }),
-      ui.text("Open a session to view its board.", { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 240 }),
-    ]);
-    if (state.loading) return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 10 }, [
+    if (sid && state.loading) return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 28, gap: 10 }, [
       ui.loader({ size: 18 }),
-      ui.text(isDm ? "Loading conversation\u2026" : "Loading board\u2026", { size: 12, color: "text-weak" }),
+      ui.text(isDm ? "Loading conversation\u2026" : "Loading swarm\u2026", { size: 12, color: "text-weak" }),
     ]);
     const peer = state.selectedPeer;
-    if (isDm) return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-      emptyTile("comment"),
-      ui.text(peer ? "No messages yet" : "No conversations", { size: 13, weight: "semibold", color: "text-strong" }),
-      ui.text(peer ? "Send a direct message to " + peerShortName(peer) + ". Messages here are private to this pair."
-        : "Direct messages between sessions appear here.",
-        { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 250 }),
-    ]);
-    return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
-      emptyTile("lock"),
-      ui.text("Private session board", { size: 13, weight: "semibold", color: "text-strong" }),
-      ui.text("Subagents in this session coordinate here automatically. Direct messages to another session appear under DMs.",
-        { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 250 }),
+    const icon = sid ? "comment" : "lock";
+    const title = !sid ? "No active session" : isDm ? peer ? "No messages yet" : "No conversations" : "No swarm messages";
+    const detail = !sid ? "Open a session to view its board."
+      : isDm ? peer ? "Start a private conversation with " + peerShortName(peer) + "." : "Direct messages between sessions appear here."
+      : "Messages from you and your subagents will appear here.";
+    return ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 28, gap: 8 }, [
+      emptyTile(icon),
+      ui.text(title, { size: 13, weight: "semibold", color: "text-strong", textAlign: "center" }),
+      ui.text(detail, { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 250 }),
     ]);
   }
   function renderPanel(view, live, cv, panelWidth, widthBucket) {
@@ -683,9 +672,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const sections = [renderHeader(view, live, sid)];
     if (state.error) {
       sections.push(ui.col({ w: "full", px: 12, pt: 8 }, [
-        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 8, px: 10, py: 6, gap: 8, align: "center" }, [
+        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 10, px: 10, py: 7, gap: 8, align: "start" }, [
           ui.icon("circle-exclamation", { size: 14, color: "status-danger-strong" }),
-          ui.text(state.error, { size: 12, color: "status-danger-strong", wrap: true, grow: 1 }),
+          ui.text(state.error, { size: 12, color: "status-danger-strong", wrap: true, grow: 1, shrink: true, minW: 0 }),
           ui.iconButton({
             icon: "circle-x", variant: "ghost", size: "small", color: "status-danger-strong", label: "Dismiss error",
             onPress: view.Handler(() => { state.error = ""; changed.Fire(); }),
@@ -698,21 +687,21 @@ module.exports = plugin.defineWindow((ctx) => {
     else {
       const scrollIdx = state.scrollToIndex == null ? undefined : Math.max(0, Math.min(state.scrollToIndex, entries.length - 1));
       body = ui.virtualList({
-        w: "full", grow: 1, count: entries.length, estimatedRowHeight: 74, version: cv + ":" + widthBucket,
+        w: "full", grow: 1, count: entries.length, estimatedRowHeight: 76, version: cv + ":" + widthBucket,
         rowKey: (i) => String(entries[i] && entries[i].id != null ? entries[i].id : i),
-        renderRow: (i) => renderEntry(view, entries, i, inDm, panelWidth), gap: 2, scrollToIndex: scrollIdx,
+        renderRow: (i) => renderEntry(view, entries, i, inDm, panelWidth), gap: 0, scrollToIndex: scrollIdx,
       });
     }
-    sections.push(ui.col({ grow: 1, w: "full", px: 4, py: 4 }, [body]));
+    sections.push(ui.col({ grow: 1, w: "full", px: 2, pt: 2, pb: 4 }, [body]));
     const submit = view.Handler(() => runAsync(send));
     const hasText = String(editor.Text() || "").trim().length > 0;
     const focused = typeof editor.Focused === "function" && editor.Focused();
     const disabled = state.sending || !live || !sid || (inDm && !peer);
     const placeholder = inDm ? (peer ? "Message " + peerShortName(peer) + "\u2026" : "Message\u2026") : "Message swarm\u2026";
-    sections.push(ui.col({ w: "full", px: 12, pt: 4, pb: 12 }, [
+    sections.push(ui.col({ w: "full", px: 12, pt: 6, pb: 12 }, [
       ui.frame({
-        direction: "row", w: "full", fill: "surface-1", border: focused ? "border-strong" : "border-base",
-        borderWidth: 1, radius: 10, pl: 12, pr: 6, py: 5, gap: 6, align: "center",
+        direction: "row", w: "full", fill: "surface-1", border: focused ? "accent" : "border-base",
+        borderWidth: 1, radius: 12, pl: 12, pr: 5, py: 5, gap: 8, align: "end",
       }, [
         ui.field({ editor, variant: "bare", placeholder, grow: 1, disabled, onSubmit: submit }),
         state.sending
