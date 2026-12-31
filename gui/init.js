@@ -31,14 +31,26 @@ function folderName(dir) {
   return "";
 }
 
-function fmtTime(ts) {
+function fmtTime(ts, sys) {
   if (!ts) return "";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) {
+  const ms = Date.parse(ts);
+  if (Number.isNaN(ms)) {
     const s = String(ts);
     return s.length >= 16 ? s.slice(11, 16) : s;
   }
   const p = (n) => (n < 10 ? "0" : "") + n;
+  if (sys && typeof sys.UtcOffset === "function") {
+    try {
+      const offsetSec = Number(sys.UtcOffset(ms));
+      if (Number.isFinite(offsetSec)) {
+        const local = new Date(ms + offsetSec * 1000);
+        return p(local.getUTCHours()) + ":" + p(local.getUTCMinutes());
+      }
+    } catch (_) {
+      // Fall back to JS Date local time below.
+    }
+  }
+  const d = new Date(ms);
   return p(d.getHours()) + ":" + p(d.getMinutes());
 }
 
@@ -971,7 +983,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const grouped = isGroupedWithPrev(prev, entry);
     const sender = senderDisplay(entry);
     const mentions = Array.isArray(entry.mentions) ? entry.mentions : [];
-    const time = fmtTime(entry.ts);
+    const time = fmtTime(entry.ts, System);
     const rowFill = sender.isHuman ? "accent-subtle" : undefined;
 
     if (grouped) {
