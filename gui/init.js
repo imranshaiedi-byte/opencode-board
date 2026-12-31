@@ -65,7 +65,7 @@ function rpcError(res) {
 function errText(e) { return !e ? "Unknown error" : e.message ? String(e.message) : String(e); }
 module.exports = plugin.defineWindow((ctx) => {
   const get = (name) => { try { return ctx.GetService(name) || null; } catch (_) { return null; } };
-  const Layout = get("Layout"), Menu = get("Menu"), Server = get("Server");
+  const Layout = get("Layout"), Menu = get("Menu"), Popover = get("Popover"), Server = get("Server");
   const Sessions = get("Sessions"), System = get("System"), Tabs = get("Tabs"), Toast = get("Toast");
   const changed = ctx.CreateSignal();
   const editor = ctx.CreateEditor("");
@@ -175,8 +175,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (Array.isArray(entries)) for (const e of entries) if (e) add(e.from);
     return out;
   }
-  async function openMembersMenu(participants) {
-    if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(participants) || !participants.length) return;
+  function buildMemberNodes(participants) {
     const curId = currentSessionId(), byId = new Map(participants.map((p) => [p.id, p]));
     const childrenOf = new Map(), roots = [];
     let hasSubagents = false;
@@ -196,16 +195,19 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!childrenOf.has(attachParent)) childrenOf.set(attachParent, []);
       childrenOf.get(attachParent).push(p);
     }
-    const items = [];
+    const rows = [];
     const pushNode = (p, prefix, isChild) => {
       const id = p.id, s = sessionInfo(id), tab = findOpenTab(id);
       const isCurrent = id === curId, isSubagent = isChild || !!(s && s.parentId), exists = !!(s || tab);
+      const busy = !!(s && s.busy);
       const rawTitle = (s && s.title && String(s.title).trim()) || (tab && tab.title && String(tab.title).trim()) || p.label || shortId(id);
       const repo = folderName((s && s.directory) || (tab && tab.directory));
-      const detail = isSubagent
-        ? (isCurrent ? "subagent \u00b7 current" : !exists ? "subagent \u00b7 deleted" : s && s.busy ? "running" : "subagent")
-        : isCurrent ? (repo ? repo + " \u00b7 current" : "current") : !exists ? "deleted" : (repo || shortId(id));
-      items.push({ id, title: prefix + rawTitle, detail, checked: isCurrent, enabled: exists });
+      const detail = busy
+        ? (isCurrent ? "working \u00b7 current" : "working")
+        : isSubagent
+          ? (isCurrent ? "subagent \u00b7 current" : !exists ? "subagent \u00b7 deleted" : "subagent")
+          : isCurrent ? (repo ? repo + " \u00b7 current" : "current") : !exists ? "deleted" : (repo || shortId(id));
+      rows.push({ id, title: prefix + rawTitle, detail, isCurrent, exists, busy });
       const kids = childrenOf.get(id) || [];
       for (let k = 0; k < kids.length; k++) {
         const branch = k === kids.length - 1 ? "\u2514 " : "\u251c ";
@@ -213,11 +215,57 @@ module.exports = plugin.defineWindow((ctx) => {
         pushNode(kids[k], indent + branch, true);
       }
     };
-    for (let i = 0; i < roots.length; i++) { if (i > 0 && hasSubagents) items.push({ kind: "separator" }); pushNode(roots[i], "", false); }
+    for (let i = 0; i < roots.length; i++) {
+      if (i > 0 && hasSubagents) rows.push({ kind: "separator" });
+      pushNode(roots[i], "", false);
+    }
+    return rows;
+  }
+  async function openMembersMenu(participants) {
+    if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(participants) || !participants.length) return;
+    const curId = currentSessionId();
+    const items = buildMemberNodes(participants).map((r) => (r.kind === "separator" ? { kind: "separator" } : {
+      id: r.id, title: r.title, detail: r.detail, checked: r.isCurrent, enabled: r.exists,
+      icon: r.busy ? "status-active" : undefined,
+    }));
     const picked = await Menu.OpenAsync({
       anchorKey: "board.members", side: "bottom", align: "end", label: "Agents in this session", minWidth: 260, items,
     });
     if (picked && picked !== curId) openSessionTab(picked);
+  }
+  function renderMembersPopover(view) {
+    changed.Version();
+    const participants = boardParticipants(state.boardEntries);
+    const rows = buildMemberNodes(participants);
+    const kids = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.kind === "separator") { kids.push(ui.box({ py: 3 }, [ui.divider({ color: "border-weak" })])); continue; }
+      const lead = r.busy
+        ? ui.loader({ size: 12 })
+        : r.isCurrent
+          ? ui.icon("check", { size: 12, color: "icon-weak" })
+          : null;
+      kids.push(ui.box({
+        w: "full", px: 8, py: 5, radius: 6,
+        hover: r.exists ? "surface-hover" : undefined,
+        cursor: r.exists && !r.isCurrent ? "pointer" : undefined,
+        onPress: r.exists ? view.Handler(() => {
+          if (Popover && typeof Popover.Close === "function") Popover.Close();
+          if (!r.isCurrent) openSessionTab(r.id);
+        }) : undefined,
+      }, [
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
+          ui.text(r.title, {
+            size: 12, weight: r.isCurrent ? "medium" : "normal",
+            color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true,
+          }),
+          ui.text(r.detail, { size: 11, color: r.busy ? "accent" : "text-faint", noWrap: true, shrink: false }),
+        ]),
+      ]));
+    }
+    return ui.col({ w: "full", pad: 4, gap: 1 }, kids);
   }
   function isLive() { return !!(Server && typeof Server.IsLive === "function" && Server.IsLive()); }
   function rpcOpts() {
@@ -514,11 +562,28 @@ module.exports = plugin.defineWindow((ctx) => {
       ])]);
   }
   function renderMembersButton(view, participants) {
-    return ui.button({
-      key: "board.members", text: "Swarm \u00b7 " + participants.length, variant: "ghost-muted",
-      size: "small", menuTrigger: true, help: "View and jump to this swarm's agents",
-      onPress: view.Handler(() => runAsync(() => openMembersMenu(participants))),
+    let busyCount = 0;
+    for (const p of participants) { const s = sessionInfo(p.id); if (s && s.busy) busyCount++; }
+    const onPress = view.Handler(() => {
+      if (Popover && typeof Popover.Toggle === "function") {
+        Popover.Toggle({ id: "swarm-members", anchorKey: "board.members", triggerKey: "board.members", side: "bottom", align: "end", gap: 4 });
+      } else runAsync(() => openMembersMenu(participants));
     });
+    if (!busyCount) {
+      return ui.button({
+        key: "board.members", text: "Swarm \u00b7 " + participants.length, variant: "ghost-muted",
+        size: "small", menuTrigger: true, help: "View and jump to this swarm's agents", onPress,
+      });
+    }
+    return ui.box({
+      key: "board.members", px: 8, py: 4, radius: 6, hover: "surface-hover", cursor: "pointer",
+      help: busyCount + " working \u2014 view swarm", onPress,
+    }, [
+      ui.row({ gap: 5, align: "center" }, [
+        ui.loader({ size: 11 }),
+        ui.text("Swarm \u00b7 " + participants.length, { size: 12, weight: "medium", color: "text-base", noWrap: true }),
+      ]),
+    ]);
   }
   function renderPeerBar(view, live, sid, activePeer) {
     const openBtn = ui.iconButton({
@@ -683,7 +748,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   if (Sessions && Sessions.Changed && typeof Sessions.Changed.Connect === "function") {
     Sessions.Changed.Connect((s) => {
-      if (s && s.id && s.parentId && state.rootSessionId && isChildOfRoot(String(s.id), state.rootSessionId)) changed.Fire();
+      const id = s && s.id ? String(s.id) : "";
+      if (id && state.rootSessionId && (id === state.rootSessionId || isChildOfRoot(id, state.rootSessionId))) changed.Fire();
     });
   }
   if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
@@ -698,6 +764,9 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   ctx.AddTitlebarItem({ id: "board-toggle", alwaysInTitlebar: true, show: () => ({ icon: "comment", label: "Board" }), run: () => togglePanel() });
   ctx.AddCommand({ id: "toggle", title: "Board: Toggle panel", bind: "mod+shift+b", slash: { name: "board" }, run: () => togglePanel() });
+  if (typeof ctx.AddPopover === "function") {
+    ctx.AddPopover({ id: "swarm-members", width: 290, render: (view) => renderMembersPopover(view) });
+  }
   ctx.AddPanel({
     id: "board", title: "Board", icon: "comment", width: 380,
     render: (view, props) => {
