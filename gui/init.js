@@ -248,19 +248,14 @@ module.exports = plugin.defineWindow((ctx) => {
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       if (r.kind === "separator") { kids.push(ui.box({ py: 3 }, [ui.divider({ color: "border-weak" })])); continue; }
-      const lead = r.busy
-        ? ui.loader({ size: 12 })
-        : r.isCurrent
-          ? ui.icon("check", { size: 12, color: "icon-weak" })
-          : null;
-      const rowKids = [
-        ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
-        ui.text(r.title, {
-          size: 12, weight: r.isCurrent ? "medium" : "regular",
-          color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
-        }),
-      ];
+      const lead = !r.busy && r.isCurrent ? ui.icon("check", { size: 12, color: "icon-weak" }) : null;
+      const rowKids = [ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : [])];
+      rowKids.push(ui.text(r.title, {
+        size: 12, weight: r.isCurrent ? "medium" : "regular",
+        color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
+      }));
       if (r.detail) rowKids.push(ui.text(r.detail, { size: 11, color: "text-faint", noWrap: true, shrink: false }));
+      if (r.busy) rowKids.push(ui.box({ w: 14, h: 14, center: true, shrink: false }, [ui.loader({ size: 12 })]));
       kids.push(ui.box({
         w: "full", minW: 0, px: 8, py: 5, radius: 6,
         hover: r.exists ? "surface-hover" : undefined,
