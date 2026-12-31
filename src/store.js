@@ -22,19 +22,14 @@ export function sanitizeId(name) {
 }
 
 export function normalizeSessionRef(raw) {
-  return String(raw ?? "")
-    .trim()
-    .replace(/^(?:@session:|session:|@)/i, "")
-    .trim();
+  return String(raw ?? "").trim().replace(/^(?:@session:|session:|@)/i, "").trim();
 }
 
 export function shortSession(id) {
   if (!id) return "unknown";
   const value = String(id);
   if (value === "human" || value.length <= 12) return value;
-  return value.startsWith("ses_")
-    ? `ses_…${value.slice(-6)}`
-    : `${value.slice(0, 6)}…${value.slice(-4)}`;
+  return value.startsWith("ses_") ? `ses_…${value.slice(-6)}` : `${value.slice(0, 6)}…${value.slice(-4)}`;
 }
 
 export function boardFilePath(rootID) {
@@ -59,22 +54,16 @@ export function dmFilePath(rootA, rootB) {
 
 export function formatBoardEntry(entry) {
   const from = entry.from ? String(entry.from) : "unknown";
-  const who = entry.label ? `${entry.label} (${from})` : from;
-  return `#${entry.id} ${who}: ${entry.text}`;
+  return `#${entry.id} ${entry.label ? `${entry.label} (${from})` : from}: ${entry.text}`;
 }
 
 export function formatBoardEntries(entries) {
   return entries?.length ? entries.map(formatBoardEntry).join("\n") : "(no entries)";
 }
 
-export function formatDmEntry(entry) {
-  const from = entry.from ? String(entry.from) : "unknown";
-  const who = entry.label ? `${entry.label} (${from})` : from;
-  return `#${entry.id} ${who} -> ${entry.to}: ${entry.text}`;
-}
-
-export function formatDmEntries(entries) {
-  return entries?.length ? entries.map(formatDmEntry).join("\n") : "(no messages)";
+export function boardStamp(rootID) {
+  const stat = fs.statSync(boardFilePath(rootID), { throwIfNoEntry: false });
+  return stat ? `${stat.mtimeMs}:${stat.size}` : "";
 }
 
 function readJsonlEntries(filePath) {
@@ -85,11 +74,7 @@ function readJsonlEntries(filePath) {
   for (const line of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
     if (!line.trim()) continue;
     let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
+    try { entry = JSON.parse(line); } catch { continue; }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     if (typeof entry.id !== "number" || !Number.isFinite(entry.id)) continue;
     entries.push(entry);
@@ -122,102 +107,64 @@ function archiveFile(filePath, baseName) {
 function enqueue(filePath, fn) {
   const prev = queues.get(filePath) || Promise.resolve();
   const result = prev.then(fn);
-  const tail = result.then(
-    () => {},
-    () => {},
-  );
+  const tail = result.then(() => {}, () => {});
   queues.set(filePath, tail);
-  tail.then(() => {
-    if (queues.get(filePath) === tail) queues.delete(filePath);
-  });
+  tail.then(() => queues.get(filePath) === tail && queues.delete(filePath));
   return result;
+}
+
+async function appendEntry(filePath, fields) {
+  const body = fields.text == null ? "" : String(fields.text).trim();
+  if (!body) throw new Error("text must be a non-empty string");
+  const cleanLabel = fields.label == null ? "" : String(fields.label).trim();
+  return enqueue(filePath, () => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const id = readJsonlEntries(filePath).last_id + 1;
+    const entry = {
+      id, ts: new Date().toISOString(), ...fields.base,
+      ...(cleanLabel ? { label: cleanLabel } : {}), text: body,
+    };
+    fs.appendFileSync(filePath, JSON.stringify(entry) + "\n", "utf8");
+    return entry;
+  });
 }
 
 export function readBoard(rootID, opts = {}) {
   const root = sanitizeId(rootID);
   const { entries, last_id } = readJsonlEntries(boardFilePath(root));
   const { matched, limited } = selectEntries(entries, opts, 30);
-  return {
-    root_session_id: root,
-    entries: limited,
-    total: matched.length,
-    last_id,
-  };
+  return { root_session_id: root, entries: limited, total: matched.length, last_id };
 }
 
 export async function appendBoard(rootID, { from, label, text } = {}) {
-  const root = sanitizeId(rootID);
-  const filePath = boardFilePath(root);
-  const body = text == null ? "" : String(text).trim();
-  if (!body) throw new Error("text must be a non-empty string");
-  const cleanLabel = label == null ? "" : String(label).trim();
-
-  return enqueue(filePath, () => {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const id = readJsonlEntries(filePath).last_id + 1;
-    const entry = {
-      id,
-      ts: new Date().toISOString(),
-      from: from == null ? "" : String(from),
-      ...(cleanLabel ? { label: cleanLabel } : {}),
-      text: body,
-    };
-    fs.appendFileSync(filePath, JSON.stringify(entry) + "\n", "utf8");
-    return entry;
-  });
+  return appendEntry(boardFilePath(rootID), { text, label, base: { from: from == null ? "" : String(from) } });
 }
 
 export async function clearBoard(rootID) {
   const root = sanitizeId(rootID);
   const filePath = boardFilePath(root);
-  return enqueue(filePath, () => ({
-    root_session_id: root,
-    archived_to: archiveFile(filePath, root),
-  }));
+  return enqueue(filePath, () => ({ root_session_id: root, archived_to: archiveFile(filePath, root) }));
 }
 
 export function readDm(rootA, rootB, opts = {}) {
   const { entries, last_id } = readJsonlEntries(dmFilePath(rootA, rootB));
   const { matched, limited } = selectEntries(entries, opts, 50);
-  return {
-    peer: sanitizeId(rootB),
-    thread_id: dmThreadId(rootA, rootB),
-    entries: limited,
-    total: matched.length,
-    last_id,
-  };
+  return { peer: sanitizeId(rootB), thread_id: dmThreadId(rootA, rootB), entries: limited, total: matched.length, last_id };
 }
 
 export async function appendDm(rootA, rootB, { from, from_root, to, to_root, label, text } = {}) {
-  const filePath = dmFilePath(rootA, rootB);
-  const body = text == null ? "" : String(text).trim();
-  if (!body) throw new Error("text must be a non-empty string");
-  const cleanLabel = label == null ? "" : String(label).trim();
-
-  return enqueue(filePath, () => {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const id = readJsonlEntries(filePath).last_id + 1;
-    const entry = {
-      id,
-      ts: new Date().toISOString(),
-      from: String(from ?? ""),
-      from_root: sanitizeId(from_root || rootA),
-      to: String(to ?? ""),
-      to_root: sanitizeId(to_root || rootB),
-      ...(cleanLabel ? { label: cleanLabel } : {}),
-      text: body,
-    };
-    fs.appendFileSync(filePath, JSON.stringify(entry) + "\n", "utf8");
-    return entry;
-  });
+  const base = {
+    from: String(from ?? ""), from_root: sanitizeId(from_root || rootA),
+    to: String(to ?? ""), to_root: sanitizeId(to_root || rootB),
+  };
+  return appendEntry(dmFilePath(rootA, rootB), { text, label, base });
 }
 
 export async function clearDm(rootA, rootB) {
-  const threadId = dmThreadId(rootA, rootB);
   const filePath = dmFilePath(rootA, rootB);
   return enqueue(filePath, () => ({
     peer: sanitizeId(rootB),
-    archived_to: archiveFile(filePath, threadId),
+    archived_to: archiveFile(filePath, dmThreadId(rootA, rootB)),
   }));
 }
 
@@ -234,13 +181,7 @@ export function listDmThreads(rootID) {
       const peer = pair[0] === root ? pair[1] : pair[0];
       const { entries, last_id, updated_at } = readJsonlEntries(path.join(dir, d.name));
       if (entries.length === 0) continue;
-      threads.push({
-        peer,
-        count: entries.length,
-        last_id,
-        updated_at,
-        last_text: entries[entries.length - 1].text,
-      });
+      threads.push({ peer, count: entries.length, last_id, updated_at, last_text: entries[entries.length - 1].text });
     }
   }
   threads.sort((a, b) => {

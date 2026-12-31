@@ -151,8 +151,6 @@ async function setup(t, opts = {}) {
     state.tools.get("board_post").execute(input, { sessionID });
   const read = (input = {}, sessionID = "ses_A") =>
     state.tools.get("board_read").execute(input, { sessionID });
-  const clear = (input = {}, sessionID = "ses_A") =>
-    state.tools.get("board_clear").execute(input, { sessionID });
   const send = (input, sessionID = "ses_A") =>
     state.tools.get("session_send").execute(input, { sessionID });
   const rpcRead = (input = {}) => state.rpc.handlers.board_read(input);
@@ -171,7 +169,6 @@ async function setup(t, opts = {}) {
     cleanup,
     post,
     read,
-    clear,
     send,
     rpcRead,
     rpcPost,
@@ -188,7 +185,6 @@ test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) =>
   const h = await setup(t);
 
   assert.deepEqual([...h.state.tools.keys()].sort(), [
-    "board_clear",
     "board_post",
     "board_read",
     "session_send",
@@ -226,7 +222,7 @@ test("registers board tools, RPC, hooks, and cleanup disposes all", async (t) =>
   assert.equal(swarmSkill.id, "swarm");
   assert.equal(swarmSkill.name, "Swarm");
   assert.match(swarmSkill.description, /maximum subagent orchestration/i);
-  assert.match(swarmSkill.content, /Board coordination/);
+  assert.match(swarmSkill.content, /Swarm/);
   assert.match(swarmSkill.content, /board_post/);
   assert.equal(fs.existsSync(swarmSkill.path), true);
 
@@ -474,7 +470,7 @@ test("execute.after notifies once per peer post, skips self/codemode/stale histo
   ]);
 
   // Clearing resets cursors so new ids after the reset still notify.
-  await h.clear({}, "ses_A");
+  await h.rpcClear({ session_id: "ses_A" });
   await h.post({ text: "after reset" }, "ses_A_child");
   const ev6 = {
     status: "completed",
@@ -704,23 +700,100 @@ test("human RPC board and DM handlers work and emit events", async (t) => {
   assert.equal(readAfter.last_id, 0);
 });
 
-test("board_clear tool archives, emits board_cleared, and reports empty boards", async (t) => {
+test("rpc board_clear archives, emits board_cleared, resets cursors, and reports empty boards", async (t) => {
   const h = await setup(t);
-  await h.post({ text: "first" }, "ses_A");
 
-  const res = await h.clear({}, "ses_A_child");
-  const ev = h.state.events.find((e) => e.name === "board_cleared");
+  // Empty board: nothing archived, event still emitted.
+  const empty = await h.rpcClear({ session_id: "ses_A" });
+  assert.equal(empty.root_session_id, "ses_A");
+  assert.equal(empty.archived_to, null);
+  assert.equal(h.state.events.filter((e) => e.name === "board_cleared").length, 1);
+
+  await h.post({ text: "first" }, "ses_A_child");
+  const ev1 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "one" },
+  };
+  await h.after(ev1);
+  assert.equal(ev1.result.content, "one\n\n[board: 1 new — call board_read(since_id: 0)]");
+
+  const res = await h.rpcClear({ session_id: "ses_A_child" });
+  assert.equal(res.root_session_id, "ses_A");
+  assert.ok(res.archived_to);
+  const ev = h.state.events.find(
+    (e) => e.name === "board_cleared" && e.data.archived_to === res.archived_to,
+  );
   assert.ok(ev);
-  assert.equal(ev.data.root_session_id, "ses_A");
-  assert.ok(ev.data.archived_to);
-  assert.equal(res.content, `Cleared board (archived to ${ev.data.archived_to})`);
+  assert.deepEqual(ev.data, res);
 
-  const readAfter = await h.read({}, "ses_A");
-  assert.equal(readAfter.content.split("\n")[0], "[board last_id=0 showing=0/0]");
+  const readAfter = await h.rpcRead({ session_id: "ses_A" });
+  assert.equal(readAfter.total, 0);
+  assert.equal(readAfter.last_id, 0);
 
-  const empty = await h.clear({}, "ses_A");
-  assert.equal(empty.content, "Board was already empty");
+  // Cursors reset by the clear: a new post notifies even though it reuses id 1.
+  await h.post({ text: "after clear" }, "ses_A_child");
+  const ev2 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "two" },
+  };
+  await h.after(ev2);
+  assert.equal(ev2.result.content, "two\n\n[board: 1 new — call board_read(since_id: 0)]");
   assert.equal(h.state.events.filter((e) => e.name === "board_cleared").length, 2);
+});
+
+test("execute.after fast-path skips without a board file and when the stamp is unchanged", async (t) => {
+  const h = await setup(t);
+  assert.equal(fs.existsSync(boardFilePath("ses_A")), false);
+
+  const before = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "clean" },
+  };
+  await h.after(before);
+  assert.equal(before.result.content, "clean");
+
+  await h.post({ text: "peer one" }, "ses_A_child");
+  const ev1 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "read",
+    result: { content: "one" },
+  };
+  await h.after(ev1);
+  assert.equal(ev1.result.content, "one\n\n[board: 1 new — call board_read(since_id: 0)]");
+
+  // Same file stamp: repeated tool calls skip the board read and stay quiet.
+  const ev2 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "grep",
+    result: { content: "two" },
+  };
+  await h.after(ev2);
+  assert.equal(ev2.result.content, "two");
+
+  // New peer post changes the stamp and notifies again.
+  await h.post({ text: "peer two" }, "ses_A_child");
+  const ev3 = {
+    status: "completed",
+    codemode: false,
+    sessionID: "ses_A",
+    tool: "shell",
+    result: { content: "three" },
+  };
+  await h.after(ev3);
+  assert.equal(ev3.result.content, "three\n\n[board: 2 new — call board_read(since_id: 0)]");
 });
 
 test("board_post wake: true escalates to the root coordinator via silent synthetic queue", async (t) => {

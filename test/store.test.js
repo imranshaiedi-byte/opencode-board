@@ -9,14 +9,13 @@ import {
   appendBoard,
   appendDm,
   boardFilePath,
+  boardStamp,
   clearBoard,
   clearDm,
   dmFilePath,
   dmThreadId,
   formatBoardEntries,
   formatBoardEntry,
-  formatDmEntries,
-  formatDmEntry,
   getBoardsDir,
   listDmThreads,
   normalizeSessionRef,
@@ -108,7 +107,7 @@ test("dmThreadId is symmetric and parseDmFilename only accepts active DM files",
   assert.equal(parseDmFilename(""), null);
 });
 
-test("format helpers render board and DM entries", () => {
+test("formatBoard helpers render board entries", () => {
   const entry = { id: 1, from: "agent", text: "hello" };
   assert.equal(formatBoardEntry(entry), "#1 agent: hello");
   assert.equal(formatBoardEntry({ id: 2, from: "ses_x", label: "Scout", text: "ok" }), "#2 Scout (ses_x): ok");
@@ -116,13 +115,21 @@ test("format helpers render board and DM entries", () => {
   assert.equal(formatBoardEntries([]), "(no entries)");
   assert.equal(formatBoardEntries(undefined), "(no entries)");
   assert.equal(formatBoardEntries([entry, { id: 2, from: "b", text: "two" }]), "#1 agent: hello\n#2 b: two");
+});
 
-  assert.equal(formatDmEntry({ id: 1, from: "a", to: "b", text: "hi" }), "#1 a -> b: hi");
-  assert.equal(formatDmEntry({ id: 2, from: "a", label: "Alpha", to: "b", text: "yo" }), "#2 Alpha (a) -> b: yo");
-  assert.equal(formatDmEntry({ id: 3, to: "b", text: "?" }), "#3 unknown -> b: ?");
-  assert.equal(formatDmEntries([]), "(no messages)");
-  assert.equal(formatDmEntries(undefined), "(no messages)");
-  assert.equal(formatDmEntries([{ id: 1, from: "a", to: "b", text: "hi" }]), "#1 a -> b: hi");
+test("boardStamp tracks existence and changes across appends and clear", async () => {
+  const rootId = "ses_boardStamp00000000001";
+  assert.equal(boardStamp(rootId), "");
+  await appendBoard(rootId, { from: "a", text: "one" });
+  const first = boardStamp(rootId);
+  assert.equal(typeof first, "string");
+  assert.ok(first.length > 0);
+  await appendBoard(rootId, { from: "a", text: "two" });
+  const second = boardStamp(rootId);
+  assert.ok(second.length > 0);
+  assert.notEqual(second, first);
+  await clearBoard(rootId);
+  assert.equal(boardStamp(rootId), "");
 });
 
 test("15 concurrent board appends get monotonic ids 1..15", async () => {

@@ -1,203 +1,73 @@
 // OpenCode v2 RPC contract for the board plugin (JSON Schema, zero dependencies).
+const str = { type: "string" };
+const num = { type: "number" };
+const bool = { type: "boolean" };
+const strOrNull = { type: ["string", "null"] };
+const objRef = { type: "object" };
+const arrObj = { type: "array", items: objRef };
+
+const obj = (properties, required) => ({
+  type: "object",
+  properties,
+  ...(required?.length ? { required } : {}),
+  additionalProperties: false,
+});
+
+const method = (input, output) => ({ input, output });
+const event = (schema) => ({ schema });
+
 export const BoardRpc = {
   id: "board",
   methods: {
-    board_read: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-          since_id: { type: "number" },
-          limit: { type: "number" },
-        },
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          entries: { type: "array", items: { type: "object" } },
-          total: { type: "number" },
-          last_id: { type: "number" },
-        },
-        required: ["root_session_id", "entries", "total", "last_id"],
-        additionalProperties: false,
-      },
-    },
-    board_post: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-          text: { type: "string" },
-          label: { type: "string" },
-        },
-        required: ["text"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          entry: { type: "object" },
-        },
-        required: ["root_session_id", "entry"],
-        additionalProperties: false,
-      },
-    },
-    board_clear: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-        },
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          archived_to: { type: ["string", "null"] },
-        },
-        required: ["root_session_id", "archived_to"],
-        additionalProperties: false,
-      },
-    },
-    dm_list: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-        },
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          threads: { type: "array", items: { type: "object" } },
-        },
-        required: ["root_session_id", "threads"],
-        additionalProperties: false,
-      },
-    },
-    dm_read: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-          peer: { type: "string" },
-          since_id: { type: "number" },
-          limit: { type: "number" },
-        },
-        required: ["peer"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          peer: { type: "string" },
-          thread_id: { type: "string" },
-          entries: { type: "array", items: { type: "object" } },
-          total: { type: "number" },
-          last_id: { type: "number" },
-        },
-        required: ["peer", "thread_id", "entries", "total", "last_id"],
-        additionalProperties: false,
-      },
-    },
-    dm_send: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-          to: { type: "string" },
-          text: { type: "string" },
-          label: { type: "string" },
-        },
-        required: ["to", "text"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          peer: { type: "string" },
-          entry: { type: "object" },
-          delivered: { type: "boolean" },
-          error: { type: ["string", "null"] },
-        },
-        required: ["peer", "entry", "delivered"],
-        additionalProperties: false,
-      },
-    },
-    dm_clear: {
-      input: {
-        type: "object",
-        properties: {
-          session_id: { type: "string" },
-          peer: { type: "string" },
-        },
-        required: ["peer"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          peer: { type: "string" },
-          archived_to: { type: ["string", "null"] },
-        },
-        required: ["peer", "archived_to"],
-        additionalProperties: false,
-      },
-    },
+    board_read: method(
+      obj({ session_id: str, since_id: num, limit: num }),
+      obj(
+        { root_session_id: str, entries: arrObj, total: num, last_id: num },
+        ["root_session_id", "entries", "total", "last_id"],
+      ),
+    ),
+    board_post: method(
+      obj({ session_id: str, text: str, label: str }, ["text"]),
+      obj({ root_session_id: str, entry: objRef }, ["root_session_id", "entry"]),
+    ),
+    board_clear: method(
+      obj({ session_id: str }),
+      obj({ root_session_id: str, archived_to: strOrNull }, ["root_session_id", "archived_to"]),
+    ),
+    dm_list: method(
+      obj({ session_id: str }),
+      obj({ root_session_id: str, threads: arrObj }, ["root_session_id", "threads"]),
+    ),
+    dm_read: method(
+      obj({ session_id: str, peer: str, since_id: num, limit: num }, ["peer"]),
+      obj(
+        { peer: str, thread_id: str, entries: arrObj, total: num, last_id: num },
+        ["peer", "thread_id", "entries", "total", "last_id"],
+      ),
+    ),
+    dm_send: method(
+      obj({ session_id: str, to: str, text: str, label: str }, ["to", "text"]),
+      obj(
+        { peer: str, entry: objRef, delivered: bool, error: strOrNull },
+        ["peer", "entry", "delivered"],
+      ),
+    ),
+    dm_clear: method(
+      obj({ session_id: str, peer: str }, ["peer"]),
+      obj({ peer: str, archived_to: strOrNull }, ["peer", "archived_to"]),
+    ),
   },
   events: {
-    board_posted: {
-      schema: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          entry: { type: "object" },
-        },
-        required: ["root_session_id", "entry"],
-        additionalProperties: false,
-      },
-    },
-    board_cleared: {
-      schema: {
-        type: "object",
-        properties: {
-          root_session_id: { type: "string" },
-          archived_to: { type: ["string", "null"] },
-        },
-        required: ["root_session_id", "archived_to"],
-        additionalProperties: false,
-      },
-    },
-    dm_posted: {
-      schema: {
-        type: "object",
-        properties: {
-          from_root: { type: "string" },
-          to_root: { type: "string" },
-          entry: { type: "object" },
-        },
-        required: ["from_root", "to_root", "entry"],
-        additionalProperties: false,
-      },
-    },
-    dm_cleared: {
-      schema: {
-        type: "object",
-        properties: {
-          peer_a: { type: "string" },
-          peer_b: { type: "string" },
-          archived_to: { type: ["string", "null"] },
-        },
-        required: ["peer_a", "peer_b", "archived_to"],
-        additionalProperties: false,
-      },
-    },
+    board_posted: event(obj({ root_session_id: str, entry: objRef }, ["root_session_id", "entry"])),
+    board_cleared: event(
+      obj({ root_session_id: str, archived_to: strOrNull }, ["root_session_id", "archived_to"]),
+    ),
+    dm_posted: event(
+      obj({ from_root: str, to_root: str, entry: objRef }, ["from_root", "to_root", "entry"]),
+    ),
+    dm_cleared: event(
+      obj({ peer_a: str, peer_b: str, archived_to: strOrNull }, ["peer_a", "peer_b", "archived_to"]),
+    ),
   },
 };
 
