@@ -214,11 +214,11 @@ module.exports = plugin.defineWindow((ctx) => {
       const isCurrent = id === curId, exists = !!(s || tab);
       const busy = isSubtreeBusy(id);
       const rawTitle = (s && s.title && String(s.title).trim()) || (tab && tab.title && String(tab.title).trim()) || p.label || shortId(id);
-      rows.push({ id, title: prefix + rawTitle, detail: exists ? "" : "deleted", isCurrent, exists, busy });
+      rows.push({ id, title: rawTitle, prefix, detail: exists ? "" : "deleted", isCurrent, exists, busy });
       const kids = childrenOf.get(id) || [];
       for (let k = 0; k < kids.length; k++) {
         const branch = k === kids.length - 1 ? "\u2514 " : "\u251c ";
-        const indent = isChild ? prefix.replace(/\u251c $/, "\u2502 ").replace(/\u2514 $/, "  ") : "  ";
+        const indent = isChild ? prefix.replace(/\u251c $/, "\u2502 ").replace(/\u2514 $/, "  ") : "";
         pushNode(kids[k], indent + branch, true);
       }
     };
@@ -232,7 +232,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(participants) || !participants.length) return;
     const curId = currentSessionId();
     const items = buildMemberNodes(participants).map((r) => (r.kind === "separator" ? { kind: "separator" } : {
-      id: r.id, title: r.title, detail: r.detail || undefined, checked: r.isCurrent, enabled: r.exists,
+      id: r.id, title: r.prefix + r.title, detail: r.detail || undefined, checked: r.isCurrent, enabled: r.exists,
       icon: r.busy ? "status-active" : undefined,
     }));
     const picked = await Menu.OpenAsync({
@@ -244,31 +244,39 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Version();
     const participants = boardParticipants(state.boardEntries);
     const rows = buildMemberNodes(participants);
-    const kids = [];
+    const kids = [ui.row({ px: 8, pt: 4, pb: 6, align: "center" }, [
+      ui.text("Agents", { size: 11, weight: "semibold", color: "text-weak" }),
+      ui.spacer({ grow: 1 }),
+      ui.text(String(participants.length), { size: 11, color: "text-faint", tabular: true, noWrap: true }),
+    ])];
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      if (r.kind === "separator") { kids.push(ui.box({ py: 3 }, [ui.divider({ color: "border-weak" })])); continue; }
-      const lead = !r.busy && r.isCurrent ? ui.icon("check", { size: 12, color: "icon-weak" }) : null;
-      const rowKids = [ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : [])];
-      rowKids.push(ui.text(r.title, {
+      if (r.kind === "separator") { kids.push(ui.box({ px: 6, py: 3 }, [ui.divider({ color: "border-weak" })])); continue; }
+      const titleKids = [];
+      if (r.prefix) titleKids.push(ui.text(r.prefix, { size: 12, color: "text-faint", noWrap: true, shrink: false }));
+      titleKids.push(ui.text(r.title, {
         size: 12, weight: r.isCurrent ? "medium" : "regular",
         color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true, minW: 0,
       }));
+      const rowKids = [ui.row({ grow: 1, shrink: true, minW: 0, gap: 0, align: "center" }, titleKids)];
       if (r.detail) rowKids.push(ui.text(r.detail, { size: 11, color: "text-faint", noWrap: true, shrink: false }));
-      if (r.busy) rowKids.push(ui.box({ w: 14, h: 14, center: true, shrink: false }, [ui.loader({ size: 12 })]));
+      const status = r.busy ? ui.loader({ size: 12 }) : r.isCurrent ? ui.icon("check", { size: 13, color: "accent" }) : null;
+      if (status) rowKids.push(ui.box({ w: 16, h: 16, center: true, shrink: false }, [status]));
       kids.push(ui.box({
-        w: "full", minW: 0, px: 8, py: 5, radius: 6,
+        w: "full", minW: 0, px: 8, py: 6, radius: 7,
+        fill: r.isCurrent ? "accent-subtle" : undefined,
         hover: r.exists ? "surface-hover" : undefined,
         cursor: r.exists && !r.isCurrent ? "pointer" : undefined,
+        help: r.exists && !r.isCurrent ? "Open session" : undefined,
         onPress: r.exists ? view.Handler(() => {
           if (Popover && typeof Popover.Close === "function") Popover.Close();
           if (!r.isCurrent) openSessionTab(r.id);
         }) : undefined,
-      }, [ui.row({ w: "full", minW: 0, gap: 6, align: "center" }, rowKids)]));
+      }, [ui.row({ w: "full", minW: 0, gap: 8, align: "center" }, rowKids)]));
     }
     return ui.frame({
       direction: "col", w: 310, maxH: 360, fill: "surface-1", border: "border-base",
-      borderWidth: 1, radius: 10, shadow: "floating", clip: true, pad: 5, gap: 1, scrollY: true,
+      borderWidth: 1, radius: 12, shadow: "floating", clip: true, pad: 4, gap: 1, scrollY: true,
     }, kids);
   }
   function isLive() { return !!(Server && typeof Server.IsLive === "function" && Server.IsLive()); }
