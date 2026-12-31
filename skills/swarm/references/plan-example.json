@@ -1,0 +1,24 @@
+{
+  "goal": "Ship login API and UI with integration coverage",
+  "coordinatorOwns": ["package.json", "src/shared/types.ts"],
+  "workstreams": [
+    {
+      "id": "backend",
+      "deliverable": "POST /api/login endpoint with unit tests",
+      "owns": ["src/api/**", "test/api/**"],
+      "dependsOn": []
+    },
+    {
+      "id": "frontend",
+      "deliverable": "Login form wired to POST /api/login",
+      "owns": ["src/ui/login/**"],
+      "dependsOn": []
+    },
+    {
+      "id": "qa",
+      "deliverable": "Integration tests for the login flow",
+      "owns": ["test/integration/**"],
+      "dependsOn": ["backend", "frontend"]
+    }
+  ]
+}
