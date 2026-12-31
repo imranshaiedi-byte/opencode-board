@@ -250,23 +250,62 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  async function openMembersMenu(members) {
-    if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(members) || !members.length) {
+  function boardParticipants(members, entries) {
+    const out = [];
+    const seen = new Set();
+    const labelById = {};
+    if (Array.isArray(entries)) {
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (!e) continue;
+        if (typeof e.from === "string" && e.from.startsWith("ses_") && e.label && !labelById[e.from]) {
+          labelById[e.from] = String(e.label).trim();
+        }
+      }
+    }
+    const add = (id) => {
+      if (typeof id !== "string" || !id.startsWith("ses_") || seen.has(id)) return;
+      seen.add(id);
+      out.push({ id: id, label: labelById[id] || "" });
+    };
+    if (Array.isArray(members)) {
+      for (let i = 0; i < members.length; i++) add(members[i]);
+    }
+    if (Array.isArray(entries)) {
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (!e) continue;
+        add(e.from);
+        if (Array.isArray(e.mentions)) {
+          for (let j = 0; j < e.mentions.length; j++) add(e.mentions[j]);
+        }
+      }
+    }
+    return out;
+  }
+
+  async function openMembersMenu(participants) {
+    if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(participants) || !participants.length) {
       return;
     }
     const curId = currentSessionId();
-    const items = members.map((id) => {
+    const items = participants.map((p) => {
+      const id = p.id;
       const s = sessionInfo(id);
       const tab = findOpenTab(id);
-      const isCurrent = id === state.rootSessionId || id === curId;
+      const isCurrent = id === curId;
+      const isSubagent = !!(s && s.parentId);
       const exists = !!(s || tab);
       const title =
         (s && s.title && String(s.title).trim()) ||
         (tab && tab.title && String(tab.title).trim()) ||
+        p.label ||
         shortId(id);
       const repo = folderName((s && s.directory) || (tab && tab.directory));
       let detail;
-      if (isCurrent) {
+      if (isSubagent) {
+        detail = isCurrent ? "subagent \u00b7 current" : "subagent";
+      } else if (isCurrent) {
         detail = repo ? repo + " \u00b7 current" : "current";
       } else if (!exists) {
         detail = "deleted";
@@ -286,10 +325,10 @@ module.exports = plugin.defineWindow((ctx) => {
       side: "bottom",
       align: "end",
       label: "Sessions on this board",
-      minWidth: 220,
+      minWidth: 240,
       items: items,
     });
-    if (picked && picked !== curId && picked !== state.rootSessionId) {
+    if (picked && picked !== curId) {
       openSessionTab(picked);
     }
   }
@@ -743,13 +782,28 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
 
+    const canJumpSender = !!(
+      sender.copyableId &&
+      sender.copyableId !== currentSessionId() &&
+      (sessionInfo(sender.copyableId) || findOpenTab(sender.copyableId))
+    );
+    const senderNode = ui.text(sender.name, {
+      size: 12,
+      weight: "semibold",
+      color: sender.isHuman ? "accent" : "text-strong",
+      truncate: true,
+    });
     const meta = [
-      ui.text(sender.name, {
-        size: 12,
-        weight: "semibold",
-        color: sender.isHuman ? "accent" : "text-strong",
-        truncate: true,
-      }),
+      canJumpSender
+        ? ui.box(
+            {
+              cursor: "pointer",
+              help: "Open session",
+              onPress: view.Handler(() => openSessionTab(sender.copyableId)),
+            },
+            [senderNode]
+          )
+        : senderNode,
     ];
     if (sender.tag) {
       meta.push(
@@ -859,17 +913,18 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
 
-    if (members.length > 1) {
+    const participants = boardParticipants(members, entries);
+    if (participants.length > 1) {
       left.push(
         ui.button({
           key: "board.members",
-          text: members.length + " sessions",
+          text: participants.length + " sessions",
           variant: "ghost-muted",
           size: "small",
           menuTrigger: true,
-          help: "View and jump to sessions on this board",
+          help: "View and jump to sessions & subagents on this board",
           onPress: view.Handler(() => {
-            runAsync(() => openMembersMenu(members));
+            runAsync(() => openMembersMenu(participants));
           }),
         })
       );
