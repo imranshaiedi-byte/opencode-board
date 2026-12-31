@@ -73,6 +73,8 @@ module.exports = plugin.defineWindow((ctx) => {
     lastSessionId: "", lastDirectory: null, rootSessionId: "", view: "swarm", userChoseView: false,
     boardEntries: [], dmThreads: [], selectedPeer: "", dmEntries: [], loadedDmPeer: "",
     loading: false, sending: false, clearing: false, error: "", attempt: 0, scrollToIndex: null,
+    watchId: "", watchItems: [], watchLoading: false, watchError: "", watchAttempt: 0,
+    watchScroll: null, watchExpanded: {}, watchTimer: null,
   };
 
   function currentSessionId() {
@@ -150,6 +152,10 @@ module.exports = plugin.defineWindow((ctx) => {
       Tabs.Open({ sessionId, server: s && s.serverId ? String(s.serverId) : undefined, focus: true });
     }
   }
+  function isChildOfRoot(sessionId, rootId) {
+    if (!sessionId || !rootId || sessionId === rootId) return false;
+    return rootOf(sessionId) === rootId;
+  }
   function boardParticipants(entries) {
     const out = [], seen = new Set(), labelById = {};
     if (Array.isArray(entries)) for (const e of entries) {
@@ -160,6 +166,14 @@ module.exports = plugin.defineWindow((ctx) => {
       seen.add(id); out.push({ id, label: labelById[id] || "" });
     };
     add(state.rootSessionId); add(currentSessionId());
+    if (state.rootSessionId && Sessions && typeof Sessions.List === "function") {
+      try {
+        const list = Sessions.List(state.lastDirectory ? { directory: state.lastDirectory } : undefined);
+        if (Array.isArray(list)) for (const s of list) {
+          if (s && s.id && s.parentId && isChildOfRoot(String(s.id), state.rootSessionId)) add(String(s.id));
+        }
+      } catch (_) {}
+    }
     if (Array.isArray(entries)) for (const e of entries) if (e) add(e.from);
     return out;
   }
@@ -187,12 +201,14 @@ module.exports = plugin.defineWindow((ctx) => {
     const items = [];
     const pushNode = (p, prefix, isChild) => {
       const id = p.id, s = sessionInfo(id), tab = findOpenTab(id);
-      const isCurrent = id === curId, isSubagent = isChild || !!(s && s.parentId), exists = !!(s || tab);
+      const isCurrent = id === curId, isWatched = !!state.watchId && id === state.watchId;
+      const isSubagent = isChild || !!(s && s.parentId), exists = !!(s || tab);
       const rawTitle = (s && s.title && String(s.title).trim()) || (tab && tab.title && String(tab.title).trim()) || p.label || shortId(id);
       const repo = folderName((s && s.directory) || (tab && tab.directory));
-      const detail = isSubagent ? (isCurrent ? "subagent \u00b7 current" : exists ? "subagent" : "subagent \u00b7 deleted")
+      const detail = isSubagent
+        ? (isWatched ? "watching" : isCurrent ? "subagent \u00b7 current" : !exists ? "subagent \u00b7 deleted" : s && s.busy ? "running" : "subagent")
         : isCurrent ? (repo ? repo + " \u00b7 current" : "current") : !exists ? "deleted" : (repo || shortId(id));
-      items.push({ id, title: prefix + rawTitle, detail, checked: isCurrent, enabled: exists });
+      items.push({ id, title: prefix + rawTitle, detail, checked: state.watchId ? isWatched : isCurrent, enabled: exists });
       const kids = childrenOf.get(id) || [];
       for (let k = 0; k < kids.length; k++) {
         const branch = k === kids.length - 1 ? "\u2514 " : "\u251c ";
@@ -204,7 +220,11 @@ module.exports = plugin.defineWindow((ctx) => {
     const picked = await Menu.OpenAsync({
       anchorKey: "board.members", side: "bottom", align: "end", label: "Agents in this session", minWidth: 260, items,
     });
-    if (picked && picked !== curId) openSessionTab(picked);
+    if (!picked) return;
+    if (picked === curId) { if (state.watchId) closeWatch(); return; }
+    const pickedSession = sessionInfo(picked);
+    if (pickedSession && pickedSession.parentId) { watchSession(picked); return; }
+    openSessionTab(picked);
   }
   function isLive() { return !!(Server && typeof Server.IsLive === "function" && Server.IsLive()); }
   function rpcOpts() {
@@ -249,10 +269,137 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!state.dmEntries.some((e) => e && e.id === entry.id)) state.dmEntries = state.dmEntries.concat([entry]);
     if (state.view === "dm") setScroll(state.dmEntries);
   }
+  function cancelWatchTimer() {
+    if (state.watchTimer && typeof state.watchTimer.cancel === "function") {
+      try { state.watchTimer.cancel(); } catch (_) {}
+    }
+    state.watchTimer = null;
+  }
+  function resetWatchState() {
+    cancelWatchTimer();
+    state.watchId = ""; state.watchItems = []; state.watchLoading = false;
+    state.watchError = ""; state.watchAttempt++; state.watchScroll = null; state.watchExpanded = {};
+  }
   function resetSessionState() {
     state.rootSessionId = ""; state.view = "swarm"; state.userChoseView = false;
     state.boardEntries = []; state.dmThreads = []; state.selectedPeer = "";
     state.dmEntries = []; state.loadedDmPeer = ""; state.scrollToIndex = null; state.error = "";
+    resetWatchState();
+  }
+  function watchSession(sessionId) {
+    if (!sessionId) return;
+    if (state.watchId === sessionId) { runAsync(() => fetchWatch(false)); return; }
+    cancelWatchTimer();
+    state.watchId = sessionId; state.watchItems = []; state.watchError = "";
+    state.watchScroll = null; state.watchExpanded = {};
+    changed.Fire();
+    runAsync(() => fetchWatch(false));
+  }
+  function closeWatch() {
+    if (!state.watchId) return;
+    resetWatchState();
+    changed.Fire();
+  }
+  function scheduleWatchRefresh() {
+    if (!state.watchId || !isLive()) return;
+    if (state.watchTimer) return;
+    if (typeof task !== "undefined" && typeof task.delay === "function") {
+      state.watchTimer = task.delay(0.35, () => {
+        state.watchTimer = null;
+        if (state.watchId) runAsync(() => fetchWatch(true));
+      });
+    } else {
+      runAsync(() => fetchWatch(true));
+    }
+  }
+  function toolIcon(name) {
+    const n = String(name || "").toLowerCase();
+    if (n === "shell" || n === "bash" || n === "execute") return "terminal";
+    if (n === "read" || n === "edit" || n === "write") return "file-document";
+    return "code";
+  }
+  function toolSummary(name, input) {
+    const n = String(name || "tool");
+    if (!input || typeof input !== "object") return n;
+    const hint = input.path || input.file_path || input.command || input.pattern || input.query || input.description ||
+      (typeof input.code === "string" ? input.code.split(/\r?\n/)[0] : "");
+    return hint ? n + " \u00b7 " + truncate(String(hint).trim(), 46) : n;
+  }
+  function toolOutputText(stateObj) {
+    if (!stateObj) return "";
+    if (stateObj.error) return String(typeof stateObj.error === "string" ? stateObj.error : stateObj.error.message || JSON.stringify(stateObj.error));
+    const c = stateObj.content;
+    if (typeof c === "string") return c;
+    if (Array.isArray(c)) return c.map((p) => (p && typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n");
+    return "";
+  }
+  function flattenTranscript(messages) {
+    const items = [];
+    if (!Array.isArray(messages)) return items;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m || !m.type) continue;
+      const ts = m.time && m.time.created ? new Date(m.time.created).toISOString() : "";
+      const mid = String(m.id || i);
+      if (m.type === "user" && typeof m.text === "string" && m.text.trim()) {
+        items.push({ key: mid + ":user", kind: "user", ts, text: m.text.trim() });
+      } else if (m.type === "assistant") {
+        const parts = Array.isArray(m.content) ? m.content : [];
+        for (let j = 0; j < parts.length; j++) {
+          const p = parts[j];
+          if (!p || !p.type) continue;
+          if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) {
+            items.push({ key: mid + ":r" + j, kind: "reasoning", ts, text: p.text.trim() });
+          } else if (p.type === "tool") {
+            const st = p.state || {};
+            const inputStr = st.input != null ? (typeof st.input === "string" ? st.input : JSON.stringify(st.input, null, 2)) : "";
+            items.push({
+              key: mid + ":t" + (p.id || j), kind: "tool", ts, name: p.name || "tool",
+              title: toolSummary(p.name, st.input), status: st.status || "",
+              input: truncate(inputStr, 1400), output: truncate(toolOutputText(st), 1800),
+            });
+          } else if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
+            items.push({ key: mid + ":a" + j, kind: "text", ts, text: p.text.trim() });
+          }
+        }
+        if (m.error) {
+          const msg = typeof m.error === "string" ? m.error : (m.error.message || JSON.stringify(m.error));
+          items.push({ key: mid + ":err", kind: "error", ts, text: String(msg) });
+        }
+      } else if (m.type === "idle" && m.outcome === "failed" && m.error) {
+        const msg = typeof m.error === "string" ? m.error : (m.error.message || JSON.stringify(m.error));
+        items.push({ key: mid + ":idle", kind: "error", ts, text: String(msg) });
+      }
+    }
+    return items;
+  }
+  async function fetchWatch(silent) {
+    const id = state.watchId;
+    if (!id || !isLive() || !Server || typeof Server.RequestAsync !== "function") return;
+    const my = ++state.watchAttempt;
+    if (!silent) { state.watchLoading = true; state.watchError = ""; changed.Fire(); }
+    try {
+      const enc = typeof Server.EncodeUri === "function" ? Server.EncodeUri(id) : encodeURIComponent(id);
+      const s = sessionInfo(id);
+      const opts = s && s.directory ? { directory: String(s.directory) } : rpcOpts();
+      const res = await Server.RequestAsync("GET", "/api/session/" + enc + "/message?order=asc&limit=100", undefined, opts);
+      if (my !== state.watchAttempt || id !== state.watchId) return;
+      if (!res || !res.ok) throw new Error(rpcError(res));
+      const payload = res.json && typeof res.json === "object" ? res.json : {};
+      const list = Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
+      const next = flattenTranscript(list);
+      const prevLen = state.watchItems.length;
+      state.watchItems = next;
+      state.watchError = "";
+      if (!silent || next.length > prevLen) state.watchScroll = next.length ? next.length - 1 : null;
+    } catch (e) {
+      if (my === state.watchAttempt && id === state.watchId && !silent) state.watchError = errText(e);
+    } finally {
+      if (my === state.watchAttempt && id === state.watchId) {
+        state.watchLoading = false;
+        changed.Fire();
+      }
+    }
   }
   function enterSession(sessionId, directory) {
     state.lastSessionId = sessionId; state.lastDirectory = directory || "";
@@ -473,9 +620,14 @@ module.exports = plugin.defineWindow((ctx) => {
     }, [ui.icon("copy", { size: 11, color: "icon-weak" })]) : null;
     const canJump = !!(sender.copyableId && sender.copyableId !== currentSessionId() &&
       (sessionInfo(sender.copyableId) || findOpenTab(sender.copyableId)));
+    const isSubagentSender = !inDm && !!sender.copyableId && isChildOfRoot(sender.copyableId, state.rootSessionId);
     const senderText = ui.text(sender.name, { size: 11, weight: "semibold", color: sender.isHuman ? "accent" : "text-strong", truncate: true });
     const senderNode = canJump
-      ? ui.box({ cursor: "pointer", help: "Open session", onPress: view.Handler(() => openSessionTab(sender.copyableId)) }, [senderText])
+      ? ui.box({
+          cursor: "pointer",
+          help: isSubagentSender ? "Watch subagent session" : "Open session",
+          onPress: view.Handler(() => (isSubagentSender ? watchSession(sender.copyableId) : openSessionTab(sender.copyableId))),
+        }, [senderText])
       : senderText;
     const colKids = [];
     if (!prevGrouped) {
@@ -600,7 +752,146 @@ module.exports = plugin.defineWindow((ctx) => {
         { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 250 }),
     ]);
   }
+  function renderWatchRow(view, items, index) {
+    const item = items[index];
+    if (!item) return ui.row({}, []);
+    const time = fmtTime(item.ts, System);
+    const toggle = (key, fallbackOpen) => {
+      const cur = key in state.watchExpanded ? !!state.watchExpanded[key] : !!fallbackOpen;
+      return {
+        open: cur,
+        onToggle: view.Handler((ev) => {
+          state.watchExpanded[key] = ev && typeof ev.open === "boolean" ? ev.open : !cur;
+          changed.Fire();
+        }),
+      };
+    };
+    if (item.kind === "user") {
+      const t = toggle(item.key, item.text.length <= 240);
+      return ui.box({ w: "full", px: 10, py: 4 }, [
+        ui.frame({ direction: "col", w: "full", fill: "surface-2", border: "border-weak", borderWidth: 1, radius: 8, px: 10, py: 6, gap: 4 }, [
+          ui.collapsible({
+            key: "w." + item.key, title: index === 0 ? "Task brief" : "Follow-up", icon: "comment",
+            badge: time || undefined, ghost: true, size: "small", open: t.open, onToggle: t.onToggle,
+          }, [ui.markdown({ source: item.text, size: "small", selectable: true })]),
+        ]),
+      ]);
+    }
+    if (item.kind === "reasoning") {
+      const t = toggle(item.key, false);
+      return ui.box({ w: "full", px: 10, py: 2 }, [
+        ui.collapsible({
+          key: "w." + item.key, title: "Thinking", icon: "brain", ghost: true, size: "small",
+          open: t.open, onToggle: t.onToggle,
+        }, [
+          ui.box({ pl: 8, py: 4 }, [ui.markdown({ source: item.text, size: "small", selectable: true })]),
+        ]),
+      ]);
+    }
+    if (item.kind === "tool") {
+      const t = toggle(item.key, false);
+      const badge = item.status === "running" || item.status === "streaming" ? "running"
+        : item.status === "error" || item.status === "failed" ? "error" : undefined;
+      const details = [];
+      if (item.input) details.push(ui.code({ content: item.input, language: "json", wrap: true, maxLines: 10 }));
+      if (item.output) details.push(ui.code({ content: item.output, wrap: true, maxLines: 12 }));
+      if (!details.length) details.push(ui.text("No details.", { size: 11, color: "text-faint" }));
+      return ui.box({ w: "full", px: 10, py: 2 }, [
+        ui.frame({ direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 6, px: 8, py: 4 }, [
+          ui.collapsible({
+            key: "w." + item.key, title: item.title, icon: toolIcon(item.name), badge,
+            ghost: true, size: "small", open: t.open, onToggle: t.onToggle,
+          }, [ui.col({ gap: 6, pt: 4 }, details)]),
+        ]),
+      ]);
+    }
+    if (item.kind === "error") {
+      return ui.box({ w: "full", px: 10, py: 4 }, [
+        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 8, px: 10, py: 6, gap: 6, align: "center" }, [
+          ui.icon("circle-exclamation", { size: 13, color: "status-danger-strong" }),
+          ui.text(item.text, { size: 12, color: "status-danger-strong", wrap: true, grow: 1 }),
+        ]),
+      ]);
+    }
+    return ui.box({ w: "full", px: 10, py: 4 }, [
+      ui.frame({ direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 10, px: 11, py: 8, gap: 4 }, [
+        time ? ui.row({ w: "full", justify: "end" }, [timeText(time, false)]) : null,
+        ui.markdown({ source: item.text, size: "small", selectable: true }),
+      ]),
+    ]);
+  }
+  function renderWatchView(view, live, cv, widthBucket) {
+    const id = state.watchId, s = sessionInfo(id), busy = !!(s && s.busy);
+    const title = (s && s.title && String(s.title).trim()) || shortId(id);
+    const participants = boardParticipants(state.boardEntries);
+    const membersBtn = participants.length > 1 ? renderMembersButton(view, participants) : null;
+    const headerRow = [
+      ui.iconButton({
+        icon: "arrow-left", variant: "ghost-muted", size: "small", label: "Back to board",
+        help: "Back to board", onPress: view.Handler(() => closeWatch()),
+      }),
+      ui.text(title, { size: 13, weight: "semibold", color: "text-strong", truncate: true, grow: 1, shrink: true }),
+      ui.badge({ text: busy ? "Running" : "Idle", variant: busy ? "accent" : "subtle" }),
+    ];
+    if (membersBtn) headerRow.push(membersBtn);
+    headerRow.push(
+      state.watchLoading
+        ? ui.box({ w: 26, h: 26, center: true }, [ui.loader({ size: 13 })])
+        : ui.iconButton({
+            icon: "refresh", variant: "ghost-muted", size: "small", label: "Refresh session",
+            help: "Refresh", disabled: !live, onPress: view.Handler(() => runAsync(() => fetchWatch(false))),
+          }),
+      ui.iconButton({
+        icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: "Open in full tab",
+        help: "Open in full tab", onPress: view.Handler(() => openSessionTab(id)),
+      })
+    );
+    const sections = [
+      ui.col({ w: "full" }, [
+        ui.row({ w: "full", px: 10, py: 8, gap: 6, align: "center" }, headerRow),
+        ui.divider({ color: "border-weak" }),
+      ]),
+    ];
+    if (state.watchError) {
+      sections.push(ui.col({ w: "full", px: 12, pt: 8 }, [
+        ui.frame({ direction: "row", w: "full", fill: "status-danger-bg", radius: 8, px: 10, py: 6, gap: 8, align: "center" }, [
+          ui.icon("circle-exclamation", { size: 14, color: "status-danger-strong" }),
+          ui.text(state.watchError, { size: 12, color: "status-danger-strong", wrap: true, grow: 1 }),
+          ui.iconButton({
+            icon: "circle-x", variant: "ghost", size: "small", color: "status-danger-strong", label: "Dismiss error",
+            onPress: view.Handler(() => { state.watchError = ""; changed.Fire(); }),
+          }),
+        ]),
+      ]));
+    }
+    const items = state.watchItems;
+    let body;
+    if (state.watchLoading && items.length === 0) {
+      body = ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 10 }, [
+        ui.loader({ size: 18 }),
+        ui.text("Loading subagent\u2026", { size: 12, color: "text-weak" }),
+      ]);
+    } else if (items.length === 0) {
+      body = ui.col({ grow: 1, w: "full", align: "center", justify: "center", pad: 24, gap: 8 }, [
+        emptyTile("eye"),
+        ui.text(busy ? "Subagent starting\u2026" : "No messages yet", { size: 13, weight: "semibold", color: "text-strong" }),
+        ui.text("Steps and tool calls will appear here live as the subagent works.", {
+          size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 240,
+        }),
+      ]);
+    } else {
+      const scrollIdx = state.watchScroll == null ? undefined : Math.max(0, Math.min(state.watchScroll, items.length - 1));
+      body = ui.virtualList({
+        w: "full", grow: 1, count: items.length, estimatedRowHeight: 60, version: cv + ":" + widthBucket,
+        rowKey: (i) => String(items[i] ? items[i].key : i),
+        renderRow: (i) => renderWatchRow(view, items, i), gap: 2, scrollToIndex: scrollIdx,
+      });
+    }
+    sections.push(ui.col({ grow: 1, w: "full", px: 2, py: 4 }, [body]));
+    return ui.col({ w: "full", h: "full", fill: "bg-base", gap: 0 }, sections);
+  }
   function renderPanel(view, live, cv, panelWidth, widthBucket) {
+    if (state.watchId) return renderWatchView(view, live, cv, widthBucket);
     const sid = currentSessionId(), inDm = state.view === "dm", peer = state.selectedPeer;
     const entries = inDm ? state.dmEntries : state.boardEntries;
     const sections = [renderHeader(view, live, sid)];
@@ -653,12 +944,42 @@ module.exports = plugin.defineWindow((ctx) => {
     state.lastSessionId = routed && routed.id ? String(routed.id) : "";
     if (routed && routed.directory) state.lastDirectory = String(routed.directory);
   }
+  const WATCH_EVENTS = new Set([
+    "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
+    "session.tool.called", "session.tool.success", "session.tool.failed", "session.text.ended", "session.step.ended", "session.idle",
+  ]);
   if (Server && typeof Server.OnEvent === "function") {
     const sub = Server.OnEvent("rpc.board.", { allServers: true });
     if (sub && typeof sub.Connect === "function") sub.Connect(handleEvent);
+    const sesSub = Server.OnEvent("session.", { allServers: true });
+    if (sesSub && typeof sesSub.Connect === "function") {
+      sesSub.Connect((ev) => {
+        if (!ev || !ev.type) return;
+        const d = ev.data || {}, info = d.info || d;
+        const sid = String(d.sessionID || d.sessionId || info.id || "");
+        if (ev.type === "session.created" && state.rootSessionId && sid && isChildOfRoot(sid, state.rootSessionId)) {
+          changed.Fire();
+        }
+        if (state.watchId && sid === state.watchId && WATCH_EVENTS.has(ev.type)) {
+          scheduleWatchRefresh();
+        }
+      });
+    }
   }
   if (Server && Server.Connected && typeof Server.Connected.Connect === "function") {
-    Server.Connected.Connect((connected) => { if (connected) runAsync(fetchAll); });
+    Server.Connected.Connect((connected) => { if (connected) { runAsync(fetchAll); if (state.watchId) runAsync(() => fetchWatch(true)); } });
+  }
+  if (Sessions && Sessions.Changed && typeof Sessions.Changed.Connect === "function") {
+    Sessions.Changed.Connect((s) => {
+      if (!s || !s.id) return;
+      const id = String(s.id);
+      if (state.watchId && id === state.watchId) {
+        changed.Fire();
+        scheduleWatchRefresh();
+      } else if (state.rootSessionId && s.parentId && isChildOfRoot(id, state.rootSessionId)) {
+        changed.Fire();
+      }
+    });
   }
   if (Sessions && Sessions.RoutedChanged && typeof Sessions.RoutedChanged.Connect === "function") {
     Sessions.RoutedChanged.Connect((s) => {
@@ -682,7 +1003,9 @@ module.exports = plugin.defineWindow((ctx) => {
       else if (directory && directory !== state.lastDirectory) { state.lastDirectory = directory; runAsync(fetchAll); }
       const panelWidth = props && typeof props.width === "number" && props.width > 0 ? props.width : 380;
       const widthBucket = Math.round(panelWidth / 24);
-      const version = (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev + ":" + widthBucket;
+      const ws = state.watchId ? sessionInfo(state.watchId) : null;
+      const watchVer = ws ? (ws.busy ? "1" : "0") + ":" + (ws.version || 0) : "";
+      const version = (live ? "1" : "0") + ":" + sessionId + ":" + cv + ":" + ev + ":" + widthBucket + ":" + watchVer;
       return view.Memo("board", version, () => renderPanel(view, live, cv, panelWidth, widthBucket));
     },
   });
