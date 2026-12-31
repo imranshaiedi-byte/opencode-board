@@ -258,7 +258,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.row({ w: "full", gap: 6, align: "center" }, [
           ui.box({ w: 14, h: 14, center: true, shrink: false }, lead ? [lead] : []),
           ui.text(r.title, {
-            size: 12, weight: r.isCurrent ? "medium" : "normal",
+            size: 12, weight: r.isCurrent ? "medium" : "regular",
             color: r.exists ? "text-strong" : "text-faint", truncate: true, grow: 1, shrink: true,
           }),
           ui.text(r.detail, { size: 11, color: r.busy ? "accent" : "text-faint", noWrap: true, shrink: false }),
