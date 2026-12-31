@@ -90,6 +90,11 @@ async function setup(t) {
         if (!info) throw new Error("Session not found");
         return info;
       },
+      synthetic: async (args) => {
+        state.prompts.push(args);
+        if (state.fail.has(args.sessionID)) throw new Error(state.fail.get(args.sessionID));
+        return { ok: true };
+      },
       prompt: async (args) => {
         state.prompts.push(args);
         if (state.fail.has(args.sessionID)) throw new Error(state.fail.get(args.sessionID));
@@ -448,7 +453,11 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B_child",
       text: "[DM from Alpha Main (@session:ses_A_child)]: ping from A",
+      description: "DM from Alpha Main",
       delivery: "queue",
+      metadata: {
+        opencode_board: { kind: "dm", id: 1, from: "ses_A_child", from_root: "ses_A" },
+      },
     },
   ]);
 
@@ -485,7 +494,11 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B",
       text: "[DM from Alpha Main (@session:ses_A)]: urgent",
+      description: "DM from Alpha Main",
       delivery: "steer",
+      metadata: {
+        opencode_board: { kind: "dm", id: 2, from: "ses_A", from_root: "ses_A" },
+      },
     },
   ]);
 
@@ -537,7 +550,11 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B",
       text: `[DM from ${shortSession("ses_notitle")} (@session:ses_notitle)]: fallback`,
+      description: `DM from ${shortSession("ses_notitle")}`,
       delivery: "queue",
+      metadata: {
+        opencode_board: { kind: "dm", id: 1, from: "ses_notitle", from_root: "ses_notitle" },
+      },
     },
   ]);
 });
@@ -583,7 +600,11 @@ test("human RPC board and DM handlers work and emit events", async (t) => {
     {
       sessionID: "ses_B",
       text: "[DM from you (via @session:ses_A)]: hello B",
+      description: "DM from you",
       delivery: "steer",
+      metadata: {
+        opencode_board: { kind: "dm", id: 1, from: "human", from_root: "ses_A" },
+      },
     },
   ]);
 

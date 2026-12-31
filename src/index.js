@@ -137,19 +137,39 @@ export default {
       await emitEvent("dm_posted", { from_root: callerRoot, to_root: toRoot, entry });
 
       let promptText;
+      let description;
       if (from === "human") {
         const sender = label || "you";
         promptText = `[DM from ${sender} (via @session:${callerRoot})]: ${entry.text}`;
+        description = `DM from ${sender}`;
       } else {
         const title = await sessionTitle(callerRoot);
         const sender = title || label || shortSession(from);
         promptText = `[DM from ${sender} (@session:${from})]: ${entry.text}`;
+        description = `DM from ${sender}`;
       }
 
       let delivered = false;
       let error = null;
       try {
-        await plugin.session.prompt({ sessionID: target, text: promptText, delivery });
+        if (typeof plugin.session?.synthetic === "function") {
+          await plugin.session.synthetic({
+            sessionID: target,
+            text: promptText,
+            description,
+            delivery,
+            metadata: {
+              opencode_board: {
+                kind: "dm",
+                id: entry.id,
+                from,
+                from_root: callerRoot,
+              },
+            },
+          });
+        } else {
+          await plugin.session.prompt({ sessionID: target, text: promptText, delivery });
+        }
         delivered = true;
       } catch (err) {
         error = err?.message || String(err);
