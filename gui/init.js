@@ -701,7 +701,7 @@ module.exports = plugin.defineWindow((ctx) => {
     sections.push(ui.col({ w: "full", px: 12, pt: 6, pb: 12 }, [
       ui.frame({
         direction: "row", w: "full", fill: "surface-1", border: focused ? "accent" : "border-base",
-        borderWidth: 1, radius: 12, pl: 12, pr: 5, py: 5, gap: 8, align: "end",
+        borderWidth: 1, radius: 12, pl: 12, pr: 5, py: 5, gap: 8, align: "center",
       }, [
         ui.field({ editor, variant: "bare", placeholder, grow: 1, disabled, onSubmit: submit }),
         state.sending
