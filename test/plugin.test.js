@@ -453,7 +453,6 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B_child",
       text: "[DM from Alpha Main (@session:ses_A_child)]: ping from A",
-      description: "DM from Alpha Main: ping from A",
       delivery: "queue",
       metadata: {
         opencode_board: { kind: "dm", id: 1, from: "ses_A_child", from_root: "ses_A" },
@@ -494,7 +493,6 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B",
       text: "[DM from Alpha Main (@session:ses_A)]: urgent",
-      description: "DM from Alpha Main: urgent",
       delivery: "steer",
       metadata: {
         opencode_board: { kind: "dm", id: 2, from: "ses_A", from_root: "ses_A" },
@@ -550,7 +548,6 @@ test("session_send normalizes targets, logs pairwise DMs, emits dm_posted, and p
     {
       sessionID: "ses_B",
       text: `[DM from ${shortSession("ses_notitle")} (@session:ses_notitle)]: fallback`,
-      description: `DM from ${shortSession("ses_notitle")}: fallback`,
       delivery: "queue",
       metadata: {
         opencode_board: { kind: "dm", id: 1, from: "ses_notitle", from_root: "ses_notitle" },
@@ -600,7 +597,6 @@ test("human RPC board and DM handlers work and emit events", async (t) => {
     {
       sessionID: "ses_B",
       text: "[DM from you (via @session:ses_A)]: hello B",
-      description: "DM from you: hello B",
       delivery: "steer",
       metadata: {
         opencode_board: { kind: "dm", id: 1, from: "human", from_root: "ses_A" },
