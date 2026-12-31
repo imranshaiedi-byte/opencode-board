@@ -1205,11 +1205,11 @@ module.exports = plugin.defineWindow((ctx) => {
   function renderMembersButton(view, participants) {
     return ui.button({
       key: "board.members",
-      text: participants.length + " agents",
+      text: "Swarm \u00b7 " + participants.length,
       variant: "ghost-muted",
       size: "small",
       menuTrigger: true,
-      help: "View and jump to agents in this session",
+      help: "View and jump to this swarm's agents",
       onPress: view.Handler(() => {
         runAsync(() => openMembersMenu(participants));
       }),
