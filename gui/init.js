@@ -106,9 +106,11 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
   const Layout = get("Layout");
+  const Menu = get("Menu");
   const Server = get("Server");
   const Sessions = get("Sessions");
   const System = get("System");
+  const Tabs = get("Tabs");
   const Toast = get("Toast");
 
   const changed = ctx.CreateSignal();
@@ -217,6 +219,78 @@ module.exports = plugin.defineWindow((ctx) => {
     System.CopyText("@session:" + sessionId);
     if (Toast && typeof Toast.Info === "function") {
       Toast.Info("Copied mention", "@session:" + shortId(sessionId));
+    }
+  }
+
+  function findOpenTab(sessionId) {
+    if (!sessionId || !Tabs || typeof Tabs.List !== "function") return null;
+    try {
+      const list = Tabs.List();
+      if (!Array.isArray(list)) return null;
+      return list.find((t) => t && t.sessionId === sessionId) || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function openSessionTab(sessionId) {
+    if (!sessionId || !Tabs) return;
+    const existing = findOpenTab(sessionId);
+    if (existing && typeof Tabs.Focus === "function") {
+      Tabs.Focus(existing.id);
+      return;
+    }
+    if (typeof Tabs.Open === "function") {
+      const s = sessionInfo(sessionId);
+      Tabs.Open({
+        sessionId: sessionId,
+        server: s && s.serverId ? String(s.serverId) : undefined,
+        focus: true,
+      });
+    }
+  }
+
+  async function openMembersMenu(members) {
+    if (!Menu || typeof Menu.OpenAsync !== "function" || !Array.isArray(members) || !members.length) {
+      return;
+    }
+    const curId = currentSessionId();
+    const items = members.map((id) => {
+      const s = sessionInfo(id);
+      const tab = findOpenTab(id);
+      const isCurrent = id === state.rootSessionId || id === curId;
+      const exists = !!(s || tab);
+      const title =
+        (s && s.title && String(s.title).trim()) ||
+        (tab && tab.title && String(tab.title).trim()) ||
+        shortId(id);
+      const repo = folderName((s && s.directory) || (tab && tab.directory));
+      let detail;
+      if (isCurrent) {
+        detail = repo ? repo + " \u00b7 current" : "current";
+      } else if (!exists) {
+        detail = "deleted";
+      } else {
+        detail = repo || shortId(id);
+      }
+      return {
+        id: id,
+        title: title,
+        detail: detail,
+        checked: isCurrent,
+        enabled: exists,
+      };
+    });
+    const picked = await Menu.OpenAsync({
+      anchorKey: "board.members",
+      side: "bottom",
+      align: "end",
+      label: "Sessions on this board",
+      minWidth: 220,
+      items: items,
+    });
+    if (picked && picked !== curId && picked !== state.rootSessionId) {
+      openSessionTab(picked);
     }
   }
 
@@ -596,11 +670,13 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function renderMentions(mentions) {
+  function renderMentions(view, mentions) {
     const chips = [
       ui.icon("arrow-right", { size: 11, color: "icon-weaker" }),
     ];
     for (let i = 0; i < mentions.length; i++) {
+      const targetId = mentions[i];
+      const canOpen = !!(sessionInfo(targetId) || findOpenTab(targetId));
       chips.push(
         ui.box(
           {
@@ -608,9 +684,13 @@ module.exports = plugin.defineWindow((ctx) => {
             py: 1,
             radius: 4,
             fill: "accent-subtle",
+            hover: canOpen ? "surface-selected" : undefined,
+            cursor: canOpen ? "pointer" : undefined,
+            help: canOpen ? "Open session" : undefined,
+            onPress: canOpen ? view.Handler(() => openSessionTab(targetId)) : undefined,
           },
           [
-            ui.text("@" + mentionLabel(mentions[i]), {
+            ui.text("@" + mentionLabel(targetId), {
               size: 11,
               weight: "medium",
               color: "text-interactive",
@@ -715,7 +795,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const content = [ui.row({ w: "full", gap: 6, align: "center" }, meta)];
     if (mentions.length > 0) {
-      content.push(renderMentions(mentions));
+      content.push(renderMentions(view, mentions));
     }
     content.push(
       ui.markdown({ source: String(entry.text || ""), size: "small", selectable: true })
@@ -774,26 +854,23 @@ module.exports = plugin.defineWindow((ctx) => {
           weight: "semibold",
           color: "text-strong",
           truncate: true,
-        })
+        }),
+        ui.spacer({ grow: 1 })
       );
-      if (entries.length > 0) {
-        left.push(
-          ui.text(String(entries.length), {
-            size: 11,
-            color: "text-faint",
-            tabular: true,
-            noWrap: true,
-          })
-        );
-      }
-      left.push(ui.spacer({ grow: 1 }));
     }
 
     if (members.length > 1) {
       left.push(
-        ui.badge({
+        ui.button({
+          key: "board.members",
           text: members.length + " sessions",
-          variant: "accent",
+          variant: "ghost-muted",
+          size: "small",
+          menuTrigger: true,
+          help: "View and jump to sessions on this board",
+          onPress: view.Handler(() => {
+            runAsync(() => openMembersMenu(members));
+          }),
         })
       );
     }
