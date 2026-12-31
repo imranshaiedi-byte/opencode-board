@@ -195,11 +195,24 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!childrenOf.has(attachParent)) childrenOf.set(attachParent, []);
       childrenOf.get(attachParent).push(p);
     }
+    const busyMemo = new Map();
+    const isSubtreeBusy = (id) => {
+      if (busyMemo.has(id)) return busyMemo.get(id);
+      busyMemo.set(id, false);
+      const s = sessionInfo(id);
+      let active = !!(s && s.busy);
+      if (!active) {
+        const kids = childrenOf.get(id) || [];
+        for (let k = 0; k < kids.length; k++) if (isSubtreeBusy(kids[k].id)) { active = true; break; }
+      }
+      busyMemo.set(id, active);
+      return active;
+    };
     const rows = [];
     const pushNode = (p, prefix, isChild) => {
       const id = p.id, s = sessionInfo(id), tab = findOpenTab(id);
       const isCurrent = id === curId, isSubagent = isChild || !!(s && s.parentId), exists = !!(s || tab);
-      const busy = !!(s && s.busy);
+      const busy = isSubtreeBusy(id);
       const rawTitle = (s && s.title && String(s.title).trim()) || (tab && tab.title && String(tab.title).trim()) || p.label || shortId(id);
       const repo = folderName((s && s.directory) || (tab && tab.directory));
       const detail = busy
